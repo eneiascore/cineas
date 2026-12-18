@@ -1,9 +1,11 @@
 export class Hud {
-  constructor(container, { timeline, recorder, roteiro }) {
+  constructor(container, { timeline, recorder, roteiro, storytelling }) {
     this.container = container;
     this.timeline = timeline;
     this.recorder = recorder;
     this.roteiro = roteiro;
+    this.storytelling = storytelling;
+
     this.isScrubbing = false;
     this.wasPlayingBeforeScrub = false;
 
@@ -15,7 +17,7 @@ export class Hud {
   _render() {
     this.el = document.createElement('aside');
     this.el.className = 'cineas-hud';
-    this.el.setAttribute('aria-label', 'Controles do motor de vídeo 3D');
+    this.el.setAttribute('aria-label', 'Controles do motor narrativo 3D');
 
     const cenas = this.roteiro?.cenas || [];
     const duration = this.timeline.duration || 1;
@@ -23,21 +25,29 @@ export class Hud {
       .filter((c) => c.inicio > 0 && c.inicio < duration)
       .map((c) => {
         const pct = (c.inicio / duration) * 100;
-        return `<span class="hud-marker" style="left: ${pct.toFixed(2)}%" title="${c.tag || c.id}"></span>`;
+        return `<span class="hud-marker" style="left: ${pct.toFixed(2)}%" title="${this._escapeHtml((c.beat || c.id).toUpperCase())}"></span>`;
       })
       .join('');
+
+    const titulo = this.roteiro?.meta?.titulo || this.roteiro?.titulo || 'Cineas 3D';
 
     this.el.innerHTML = `
       <div class="hud-top">
         <div class="hud-meta">
-          <span class="hud-badge">9:16 • 1080×1920</span>
-          <span class="hud-title">${this._escapeHtml(this.roteiro?.titulo || 'Cineas 3D')}</span>
+          <span class="hud-beat-pill" data-el="beat">GANCHO</span>
+          <span class="hud-chip" data-el="module-take">motion • dollyIn</span>
+          <span class="hud-title">${this._escapeHtml(titulo)}</span>
         </div>
         <div class="hud-readout">
-          <span class="hud-time" data-el="time">00:00.00 / 00:06.00</span>
+          <span class="hud-time" data-el="time">00:00.00 / 00:10.00</span>
           <span class="hud-sep">•</span>
-          <span class="hud-frame" data-el="frame">Frame 000 / 360 @ 60fps</span>
+          <span class="hud-frame" data-el="frame">Frame 000 / 600 @ 60fps</span>
         </div>
+      </div>
+
+      <div class="hud-caption-row" data-el="caption-wrap">
+        <span class="hud-caption-label">FALA</span>
+        <span class="hud-caption-text" data-el="caption"></span>
       </div>
 
       <div class="hud-scrubber-wrap">
@@ -73,6 +83,9 @@ export class Hud {
 
     this.container.appendChild(this.el);
 
+    this.beatEl = this.el.querySelector('[data-el="beat"]');
+    this.moduleTakeEl = this.el.querySelector('[data-el="module-take"]');
+    this.captionEl = this.el.querySelector('[data-el="caption"]');
     this.playBtn = this.el.querySelector('[data-el="play"]');
     this.playIcon = this.el.querySelector('[data-el="play-icon"]');
     this.playLabel = this.el.querySelector('[data-el="play-label"]');
@@ -207,6 +220,16 @@ export class Hud {
     this.timeEl.textContent = `${this._formatTime(time)} / ${this._formatTime(duration)}`;
     const padLen = String(totalFrames).length;
     this.frameEl.textContent = `Frame ${String(frame).padStart(padLen, '0')} / ${totalFrames} @ ${fps}fps`;
+
+    // Atualiza indicador de beat narrativo e fala atual.
+    const narrative = this.storytelling?.getNarrativeStateAtTime(time);
+    if (narrative) {
+      this.beatEl.textContent = narrative.beatLabel;
+      this.beatEl.style.setProperty('--beat-color', narrative.corDestaque);
+      this.el.style.setProperty('--accent', narrative.corDestaque);
+      this.moduleTakeEl.textContent = `${narrative.modulo} • ${narrative.take}`;
+      this.captionEl.textContent = narrative.fala || '—';
+    }
 
     this.playLabel.textContent = isPlaying ? 'Pause' : 'Play';
     this.playIcon.innerHTML = isPlaying

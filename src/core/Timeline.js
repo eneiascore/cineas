@@ -1,15 +1,18 @@
 import gsap from 'gsap';
 
-// Evita saltos artificiais do ticker quando a aba perde foco ou em máquinas lentas.
+// Desativa compensação temporal automática para preservar determinismo absoluto.
 gsap.ticker.lagSmoothing(0);
 
 export class Timeline {
-  constructor({ fps = 60, duration = 6, onRender = null } = {}) {
+  constructor({ fps = 60, duration = 10, onRender = null } = {}) {
     this.fps = fps;
     this.duration = duration;
     this.onRender = onRender;
+
     this.listeners = new Set();
     this.completeListeners = new Set();
+    this.syncHandlers = new Set();
+    this.mixers = new Set();
 
     this.tl = gsap.timeline({
       paused: true,
@@ -17,7 +20,7 @@ export class Timeline {
       onComplete: () => this._notifyComplete()
     });
 
-    // Âncora silenciosa que garante a duração exata definida no roteiro.
+    // Âncora silenciosa garante duração exata do roteiro na timeline do GSAP.
     this._anchor = { progress: 0 };
     this.tl.to(
       this._anchor,
@@ -32,6 +35,40 @@ export class Timeline {
 
   get gsapTimeline() {
     return this.tl;
+  }
+
+  /**
+   * Registra um THREE.AnimationMixer para sincronização 100% determinística via setTime().
+   * NUNCA utiliza mixer.update(delta).
+   */
+  registerMixer(mixer, { startTime = 0, timeScale = 1, clipDuration = null, loop = true } = {}) {
+    const entry = { mixer, startTime, timeScale, clipDuration, loop };
+    this.mixers.add(entry);
+    this._syncSingleMixer(entry, this.getCurrentTime());
+    return () => this.mixers.delete(entry);
+  }
+
+  /**
+   * Registra um handler determinístico invocado antes do render a cada mudança de tempo.
+   */
+  registerSyncHandler(handler) {
+    this.syncHandlers.add(handler);
+    return () => this.syncHandlers.delete(handler);
+  }
+
+  _syncSingleMixer(entry, globalTime) {
+    const { mixer, startTime, timeScale, clipDuration, loop } = entry;
+    let localTime = Math.max(0, (globalTime - startTime) * timeScale);
+    if (clipDuration && clipDuration > 0) {
+      localTime = loop ? (localTime % clipDuration) : Math.min(localTime, clipDuration);
+    }
+    mixer.setTime(localTime);
+  }
+
+  _syncAllMixers(globalTime) {
+    for (const entry of this.mixers) {
+      this._syncSingleMixer(entry, globalTime);
+    }
   }
 
   getTotalFrames(fps = this.fps) {
@@ -107,12 +144,6 @@ export class Timeline {
     }
   }
 
-  restart() {
-    this.tl.time(0, false);
-    this.tl.play();
-    this._notifyUpdate();
-  }
-
   subscribe(listener) {
     this.listeners.add(listener);
     listener(this.getState());
@@ -125,10 +156,17 @@ export class Timeline {
   }
 
   _notifyUpdate() {
-    if (this.onRender) {
-      this.onRender(this.getState());
-    }
     const state = this.getState();
+    this._syncAllMixers(state.time);
+
+    for (const handler of this.syncHandlers) {
+      handler(state.time, state);
+    }
+
+    if (this.onRender) {
+      this.onRender(state);
+    }
+
     for (const listener of this.listeners) {
       listener(state);
     }
@@ -147,5 +185,7 @@ export class Timeline {
     this.tl.kill();
     this.listeners.clear();
     this.completeListeners.clear();
+    this.syncHandlers.clear();
+    this.mixers.clear();
   }
 }

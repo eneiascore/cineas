@@ -15,7 +15,7 @@ export class Engine {
     this._initRenderer();
     this._initScene();
     this._initOverlayScene();
-    this._initStudioLights();
+    this._initBaseLights();
     this._initEnvironment();
 
     this._onResize = () => this.fitToViewport();
@@ -31,13 +31,13 @@ export class Engine {
       preserveDrawingBuffer: true
     });
 
-    // Mantém o buffer interno estritamente em 1080x1920 (9:16),
-    // sem sobrescrever as dimensões de exibição CSS (updateStyle = false).
+    // Buffer interno travado exatamente em 1080x1920 (9:16),
+    // mantendo o dimensionamento responsivo via CSS (updateStyle = false).
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(this.width, this.height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.autoClear = false;
@@ -49,17 +49,17 @@ export class Engine {
 
   _initScene() {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#080d1a');
-    this.scene.fog = new THREE.FogExp2('#080d1a', 0.055);
+    this.scene.background = new THREE.Color('#070d1c');
+    this.scene.fog = new THREE.FogExp2('#070d1c', 0.045);
 
-    this.camera = new THREE.PerspectiveCamera(42, VIDEO_ASPECT, 0.1, 100);
-    this.camera.position.set(0, 1.35, 7.6);
-    this.camera.lookAt(0, 0.35, 0);
+    this.camera = new THREE.PerspectiveCamera(42, VIDEO_ASPECT, 0.1, 120);
+    this.camera.position.set(0, 1.5, 7.6);
+    this.camera.lookAt(0, 0.7, 0);
   }
 
   _initOverlayScene() {
-    // Camada ortográfica 2D dentro do mesmo canvas WebGL (1080x1920)
-    // para que legendas e elementos gráficos saiam no .webm e no render headless.
+    // Camada 2D ortográfica dentro do mesmo WebGLRenderer (1080x1920),
+    // garantindo legendas e overlays sincronizados tanto no .webm quanto no ?mode=render.
     this.overlayScene = new THREE.Scene();
     this.overlayCamera = new THREE.OrthographicCamera(
       -this.width / 2,
@@ -72,42 +72,44 @@ export class Engine {
     this.overlayCamera.position.z = 5;
   }
 
-  _initStudioLights() {
-    const hemisphere = new THREE.HemisphereLight('#d6e4ff', '#090d18', 0.65);
+  _initBaseLights() {
+    // Luzes base controláveis deterministicamente pela timeline (ambient, key, rim).
+    const ambient = new THREE.AmbientLight('#b8d0ff', 0.55);
+    this.scene.add(ambient);
+
+    const hemisphere = new THREE.HemisphereLight('#d6e4ff', '#090d18', 0.45);
     this.scene.add(hemisphere);
 
-    const key = new THREE.DirectionalLight('#ffffff', 2.4);
-    key.position.set(4.5, 7.5, 6.0);
+    const key = new THREE.DirectionalLight('#ffffff', 2.35);
+    key.position.set(4.2, 7.5, 5.8);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     key.shadow.camera.near = 1;
-    key.shadow.camera.far = 25;
-    key.shadow.camera.left = -5;
-    key.shadow.camera.right = 5;
-    key.shadow.camera.top = 6;
+    key.shadow.camera.far = 28;
+    key.shadow.camera.left = -6;
+    key.shadow.camera.right = 6;
+    key.shadow.camera.top = 7;
     key.shadow.camera.bottom = -6;
-    key.shadow.bias = -0.0005;
+    key.shadow.bias = -0.0004;
     this.scene.add(key);
 
-    const fill = new THREE.DirectionalLight('#93c5fd', 0.85);
-    fill.position.set(-5.5, 2.5, 3.5);
-    this.scene.add(fill);
-
-    const accent = new THREE.PointLight('#38bdf8', 38, 22, 1.6);
-    accent.position.set(-2.4, 2.2, 2.8);
-    this.scene.add(accent);
-
-    const rim = new THREE.SpotLight('#38bdf8', 55, 24, Math.PI / 4, 0.75, 1.4);
-    rim.position.set(2.8, 4.8, -4.2);
-    rim.target.position.set(0, 0.4, 0);
+    const rim = new THREE.SpotLight('#38bdf8', 58, 28, Math.PI / 3.4, 0.78, 1.35);
+    rim.position.set(-3.2, 4.8, -4.6);
+    rim.target.position.set(0, 0.8, 0);
     this.scene.add(rim);
     this.scene.add(rim.target);
 
-    const underGlow = new THREE.PointLight('#38bdf8', 18, 12, 1.8);
-    underGlow.position.set(0, -1.6, 1.2);
-    this.scene.add(underGlow);
+    const accentFill = new THREE.PointLight('#38bdf8', 24, 18, 1.6);
+    accentFill.position.set(2.8, 2.2, 3.0);
+    this.scene.add(accentFill);
 
-    this.lights = { hemisphere, key, fill, accent, rim, underGlow };
+    this.lights = {
+      ambient,
+      hemisphere,
+      key,
+      rim,
+      accentFill
+    };
   }
 
   _initEnvironment() {
@@ -120,20 +122,18 @@ export class Engine {
 
   fitToViewport() {
     if (this.renderMode) {
-      // No modo headless (?mode=render), preenche o viewport exato mantendo 9:16 sem margens.
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const scale = Math.min(vw / this.width, vh / this.height);
-      const displayW = Math.round(this.width * scale);
-      const displayH = Math.round(this.height * scale);
-      this.canvas.style.width = `${displayW}px`;
-      this.canvas.style.height = `${displayH}px`;
+      this.canvas.style.width = `${Math.round(this.width * scale)}px`;
+      this.canvas.style.height = `${Math.round(this.height * scale)}px`;
       return;
     }
 
-    const padding = 24;
-    const availW = Math.max(120, window.innerWidth - padding * 2);
-    const availH = Math.max(200, window.innerHeight - padding * 2);
+    const paddingY = 20;
+    const paddingX = 20;
+    const availW = Math.max(120, window.innerWidth - paddingX * 2);
+    const availH = Math.max(200, window.innerHeight - paddingY * 2);
 
     let displayH = availH;
     let displayW = displayH * VIDEO_ASPECT;
@@ -147,17 +147,41 @@ export class Engine {
     this.canvas.style.height = `${Math.floor(displayH)}px`;
   }
 
-  setBackdropColor(colorHex) {
-    this.scene.background.set(colorHex);
-    if (this.scene.fog) {
-      this.scene.fog.color.set(colorHex);
+  setAtmosphere({
+    bgColor,
+    accentColor,
+    ambientColor,
+    fogDensity,
+    ambientIntensity,
+    keyIntensity,
+    rimIntensity
+  } = {}) {
+    if (bgColor) {
+      this.scene.background.set(bgColor);
+      if (this.scene.fog) {
+        this.scene.fog.color.set(bgColor);
+      }
     }
-  }
-
-  setAccentColor(colorHex) {
-    this.lights.accent.color.set(colorHex);
-    this.lights.rim.color.set(colorHex);
-    this.lights.underGlow.color.set(colorHex);
+    if (typeof fogDensity === 'number' && this.scene.fog) {
+      this.scene.fog.density = fogDensity;
+    }
+    if (ambientColor) {
+      this.lights.ambient.color.set(ambientColor);
+      this.lights.hemisphere.color.set(ambientColor);
+    }
+    if (accentColor) {
+      this.lights.rim.color.set(accentColor);
+      this.lights.accentFill.color.set(accentColor);
+    }
+    if (typeof ambientIntensity === 'number') {
+      this.lights.ambient.intensity = ambientIntensity;
+    }
+    if (typeof keyIntensity === 'number') {
+      this.lights.key.intensity = keyIntensity;
+    }
+    if (typeof rimIntensity === 'number') {
+      this.lights.rim.intensity = rimIntensity;
+    }
   }
 
   render() {
