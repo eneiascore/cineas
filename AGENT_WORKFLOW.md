@@ -1,0 +1,180 @@
+# AGENT_WORKFLOW.md — Protocolo Operacional para Agentes / CLI
+
+Este documento define o fluxo exato que agentes de linha de comando (**Antigravity**, **Claude Code**, etc.) devem seguir para criar vídeos verticais 3D (`9:16` — `1080×1920`) neste repositório de forma **100% determinística** e **isolada por projeto**.
+
+---
+
+## Visão Geral do Fluxo (6 Passos Obrigatórios)
+
+### Passo 1 — Criar o Projeto Isolado
+Sempre inicialize um novo vídeo via CLI antes de criar qualquer arquivo:
+
+```bash
+npm run new-project -- <nome-do-projeto>
+```
+
+Isso gera automaticamente a árvore padrão obrigatória:
+
+```text
+projects/<nome-do-projeto>/
+├── roteiro.json        # Roteiro narrativo (meta, contextoNarrativo, cenas)
+├── references/         # Fotos de referência enviadas pelo usuário
+├── assets/
+│   ├── models/         # Modelos 3D .js gerados pela CLI (ou .glb futuros)
+│   ├── images/         # Texturas ou recortes PNG 2.5D
+│   └── audio/          # Áudios de narração (.mp3)
+└── output/             # Vídeos exportados (.webm / .mp4)
+```
+
+> **Regra:** Nunca edite o núcleo (`src/core/`) para customizações específicas de um vídeo. Tudo que pertence a um vídeo deve ficar isolado dentro de `projects/<nome-do-projeto>/`.
+
+---
+
+### Passo 2 — Inspecionar as Fotos de Referência (`references/`)
+Antes de escrever código 3D:
+1. Liste e inspecione visualmente todas as imagens em `projects/<nome-do-projeto>/references/` (pessoas, produtos, embalagens, cenários).
+2. Extraia uma ficha técnica visual mental/estruturada:
+   - **Silhueta e proporções:** formato principal, dimensões relativas, acessórios marcantes (óculos, boné, fone, tampa, solado, tela, etc.).
+   - **Paleta de cores exata (Hex):** cores predominantes, secundárias e pontos de luz/destaque.
+   - **Materiais PBR:** fosco (`roughness: 0.7`), metálico (`metalness: 0.85`), vidro/acrílico (`clearcoat: 1.0`), emissivo (`emissiveIntensity`).
+   - **Traços expressivos (para personagens):** cabelo/corte, roupa, cor da pele/visor, postura típica.
+
+---
+
+### Passo 3 — Modelar o Asset 3D em Three.js (`assets/models/<nome-asset>.js`)
+Crie o modelo 3D procedural em `projects/<nome-do-projeto>/assets/models/<nome-asset>.js` reproduzindo fielmente os traços, cores, roupas ou geometria extraídos de `references/`.
+
+#### Contrato Obrigatório (`createModel(THREE)`)
+- **NÃO** faça `import * as THREE from 'three'` dentro do arquivo de modelo — use o parâmetro `THREE` recebido em `createModel(THREE)` para garantir compatibilidade direta em dev e produção.
+- Exporte exatamente `export function createModel(THREE)` retornando `{ group, controls }`:
+
+```js
+export function createModel(THREE) {
+  const group = new THREE.Group();
+  group.name = 'cli-model:meu-asset';
+
+  // Monte geometrias, materiais PBR e hierarquia de pivôs articulados...
+
+  const controls = {
+    // Recomendado para personagens (`character`):
+    // Agenda transições determinísticas na Timeline GSAP (`tl`) a partir de `inicio`.
+    setPose(poseName, tl = null, inicio = 0) {
+      // Poses padrão do motor: 'idle', 'apresentacao', 'tensao', 'revelacao', 'celebracao'
+    },
+
+    // Recomendado para personagens: abertura da boca normalizada (0..1)
+    setMouthOpen(valor = 0) {},
+
+    // Opcional: sincroniza detalhes luminosos com a paleta do beat atual
+    setAccentColor(color) {},
+
+    // Opcional: micro-animações 100% determinísticas baseadas em `time` (NUNCA Date.now/Clock)
+    updateAtTime(time) {}
+  };
+
+  return { group, controls };
+}
+```
+
+#### Regras Críticas de Determinismo
+- **PROIBIDO** usar `THREE.Clock()`, `Date.now()`, `performance.now()`, `requestAnimationFrame` ou `Math.random()` dentro do modelo.
+- Para micro-animações (`updateAtTime(time)`), use um nó filho dedicado (ex.: `breathNode`) separado dos nós animados por `setPose(poseName, tl, inicio)` para evitar conflito com os tweens do GSAP ao arrastar o scrubber para trás.
+- Use `projects/exemplo-storytelling/assets/models/protagonista.js` como implementação de referência completa.
+
+#### Ordem de Resolução Automática no Motor
+Quando o `roteiro.json` referencia `"modelo": "protagonista"` (ou em `cena.produto.modelo`):
+1. `projects/<projeto>/assets/models/<nome>.js` (módulo procedural criado pela CLI — prioridade máxima).
+2. `projects/<projeto>/assets/models/<nome>.glb` (gancho pronto para Blender ou futuras APIs Image-to-3D).
+3. Fallback procedural estilizado embutido (garante que a cena nunca quebre).
+
+---
+
+### Passo 4 — Escrever / Atualizar `projects/<nome-do-projeto>/roteiro.json`
+Conecte os modelos criados às cenas, `beats` narrativos, módulos e `takes`:
+
+```json
+{
+  "meta": {
+    "titulo": "Título do Vídeo",
+    "fps": 60,
+    "duracao": 10
+  },
+  "contextoNarrativo": {
+    "tema": "Resumo do tema",
+    "personagem": {
+      "modelo": "protagonista"
+    },
+    "paleta": {
+      "gancho": { "corFundo": "#070e1f", "corDestaque": "#38bdf8", "fogDensidade": 0.036 },
+      "conflito": { "corFundo": "#1c0817", "corDestaque": "#f43f5e", "fogDensidade": 0.068 },
+      "virada": { "corFundo": "#110a29", "corDestaque": "#a855f7", "fogDensidade": 0.044 },
+      "resolucao": { "corFundo": "#051a16", "corDestaque": "#10b981", "fogDensidade": 0.03 }
+    }
+  },
+  "cenas": [
+    {
+      "id": "cena-01",
+      "inicio": 0,
+      "fim": 2.5,
+      "beat": "gancho",
+      "modulo": "motion",
+      "take": "dollyIn",
+      "fala": "Texto falado na cena (exibido na legenda e usado no futuro TTS).",
+      "elementos": ["cenario_estudio", "grid_neon", "particulas_atmosfera", "card_glass"],
+      "personagem": { "pose": "apresentacao", "boca": 0.85 }
+    }
+  ]
+}
+```
+
+#### Vocabulário Suportado pelo Núcleo
+- **Beats:** `gancho`, `conflito`, `virada`, `resolucao`
+- **Módulos (`modulo`):** `motion` (motion graphics / cards / grids) | `showcase` (produto no pedestal — suporta `"produto": { "tipo": "model", "modelo": "nome-asset" }` ou `{ "tipo": "photo", "imagem": "foto.png" }`)
+- **Takes (`take`):** `dollyIn`, `orbitSlow`, `whipPan`, `macroSweep`, `handheld`
+- **Elementos (`ProceduralFactory`):** `cenario_estudio`, `grid_neon`, `pedestal`, `particulas_atmosfera`, `card_glass`, `esfera_energia`
+- **Poses padrão (`personagem.pose`):** `idle`, `apresentacao`, `tensao`, `revelacao`, `celebracao`
+
+---
+
+### Passo 5 — Gerar Narração Inteligente com Gemini TTS (`npm run tts`)
+Após concluir o `roteiro.json`, gere a direção de atuação por cena e os áudios `.wav` sincronizados:
+
+```bash
+npm run tts -- --project=<nome-do-projeto>
+```
+
+O pipeline de `scripts/tts-gemini.js` executa automaticamente **2 fases**:
+1. **Fase A (Casting + Direção de Locutor Profissional):** envia `contextoNarrativo`, `personagem`, `cenas` (com `beats`), catálogo de vozes e `--voice-hint` (opcional) para `GEMINI_TEXT_MODEL` (`gemini-3.5-flash-lite`). Define automaticamente `voiceName`, `estiloBase` (sempre priorizando naturalidade humana estilo Jarvis/apresentador tech — nunca "robótico/sintético"), `ancoraRitmo` global para consistência entre cortes, `falaTTS` (pontuação adaptada para locução com `...` e `—`, mantendo `fala` limpa nas legendas) e `direcaoVoz` em cada cena do `roteiro.json`.
+2. **Fase B (Gemini TTS + Sincronia Automática):** envia `falaTTS` + `ancoraRitmo` + direção da cena para `GEMINI_TTS_MODEL` (`gemini-3.8-flash-tts`), converte para `.wav` (`24kHz`, 16-bit mono) em `projects/<nome>/assets/audio/<cena.id>.wav`, calcula a duração exata e atualiza automaticamente `inicio`, `fim`, `audio` e `meta.duracao` no `roteiro.json` (com pausa natural de `0.25s` entre cenas).
+
+> **Dica:** Para regenerar os áudios após editar manualmente `falaTTS` ou `direcaoVoz` no `roteiro.json`, use `--skip-direction`:
+> `npm run tts -- --project=<nome-do-projeto> --skip-direction`
+
+> **Trilha de Fundo Opcional:** Se quiser música de fundo no render final, basta colocar um arquivo `bg.mp3` (ou `bg.wav`) em `projects/<nome-do-projeto>/assets/audio/`. O `render-pro.js` detecta automaticamente e mixa em `-24dB` com fade-out suave nos últimos `1.5s`.
+
+> **Pré-requisito:** configure `GEMINI_API_KEY` no arquivo `.env` (baseado em `.env.example`). Projetos sem TTS rodado continuam funcionando normalmente no `npm run dev` com fallback procedural de lip-sync.
+
+---
+
+### Passo 6 — Validar no `npm run dev` e Exportar Pro (`npm run render`)
+1. Inicie o servidor:
+   ```bash
+   npm run dev
+   ```
+2. Abra no navegador o projeto recém-criado:
+   - **Preview com HUD, Áudio Sincronizado e Exportação WebM:** `http://localhost:5173/?project=<nome-do-projeto>`
+   - **Modo Render Headless (sem HUD):** `http://localhost:5173/?project=<nome-do-projeto>&mode=render`
+3. Verifique:
+   - O badge da HUD exibe `JS 3D` (confirmando que `assets/models/<nome>.js` foi carregado sem cair no fallback).
+   - O `AudioSync.js` toca o áudio `.wav` a partir do offset exato ao dar Play ou arrastar o scrubber, e silencia ao pausar ou em `?mode=render`.
+   - `getAmplitudeAt(t)` sincroniza a boca do personagem (`setMouthOpen`) ao volume real da voz de forma 100% determinística (inclusive quadro a quadro via `window.renderFrame(150, 60)`).
+   - `npm run build` compila sem erros.
+4. Para exportar o vídeo final Pro em `1080×1920` (`.mp4` H.264 + AAC) com **masterização automática de voz** (`highpass 80Hz`, compressor, EQ `150Hz`/`4kHz` e `loudnorm -14 LUFS`) e mixagem automática de `bg.mp3` (se presente):
+   ```bash
+   # Qualidade máxima 60 FPS (padrão do roteiro):
+   npm run render -- --project=<nome-do-projeto>
+
+   # Render mais rápido em 30 FPS:
+   npm run render -- --project=<nome-do-projeto> --fps=30
+   ```
+   O arquivo final é salvo em `projects/<nome-do-projeto>/output/final.mp4`.

@@ -67,7 +67,7 @@ export class ShowcaseModule {
           title: cena.card?.titulo || 'SHOWCASE STUDIO',
           subtitle: cena.card?.subtitulo || `MODO: ${(cena.take || 'macroSweep').toUpperCase()}`,
           metric: cena.card?.metrica || '4K PBR',
-          position: [1.18, 2.15, -0.55]
+          position: [0.65, 1.72, -0.75]
         });
         group.add(specCard);
         dynamicChildren.push(specCard);
@@ -78,16 +78,20 @@ export class ShowcaseModule {
       }
     }
 
-    // Suporte nativo a produto externo (.glb ou foto .png 2.5D) com fallback inteligente.
+    // Suporte nativo a produto externo (módulo .js da CLI, .glb ou foto .png 2.5D) com fallback inteligente.
     if (cena.produto) {
       let productObj;
-      if (cena.produto.tipo === 'model') {
-        const loaded = await this.assetLoader.loadGLB(cena.produto.src, {
-          targetSize: cena.produto.escala ?? 2.1
+      let productControls = null;
+      if (cena.produto.tipo === 'model' || cena.produto.modelo) {
+        const modelRef = cena.produto.modelo || cena.produto.src;
+        const loaded = await this.assetLoader.loadModel(modelRef, {
+          targetSize: cena.produto.escala ?? 2.1,
+          accentColor
         });
-        productObj = loaded.scene;
-      } else if (cena.produto.tipo === 'photo') {
-        const loaded = await this.assetLoader.loadPhotoPlane(cena.produto.src, {
+        productObj = loaded.group;
+        productControls = loaded.controls || null;
+      } else if (cena.produto.tipo === 'photo' || cena.produto.imagem) {
+        const loaded = await this.assetLoader.loadPhotoPlane(cena.produto.imagem || cena.produto.src, {
           height: cena.produto.altura ?? 2.6,
           framed: cena.produto.framed ?? true,
           accentColor,
@@ -97,6 +101,10 @@ export class ShowcaseModule {
       }
 
       if (productObj) {
+        if (productControls) {
+          productObj.userData.setAccentColor = (c) => productControls.setAccentColor?.(c);
+          productObj.userData.updateAtTime = (gt, lt, dur) => productControls.updateAtTime?.(gt, lt, dur);
+        }
         heroAnchor.add(productObj);
         dynamicChildren.push(productObj);
         hasHeroFromElements = true;

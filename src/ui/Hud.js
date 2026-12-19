@@ -1,10 +1,24 @@
 export class Hud {
-  constructor(container, { timeline, recorder, roteiro, storytelling }) {
+  constructor(
+    container,
+    {
+      timeline,
+      recorder,
+      roteiro,
+      storytelling,
+      audioSync = null,
+      projectName = 'exemplo-storytelling',
+      availableProjects = []
+    }
+  ) {
     this.container = container;
     this.timeline = timeline;
     this.recorder = recorder;
     this.roteiro = roteiro;
     this.storytelling = storytelling;
+    this.audioSync = audioSync;
+    this.projectName = projectName;
+    this.availableProjects = availableProjects.length > 0 ? availableProjects : [projectName];
 
     this.isScrubbing = false;
     this.wasPlayingBeforeScrub = false;
@@ -29,14 +43,33 @@ export class Hud {
       })
       .join('');
 
-    const titulo = this.roteiro?.meta?.titulo || this.roteiro?.titulo || 'Cineas 3D';
+    const projectOptions = Array.from(new Set([this.projectName, ...this.availableProjects]))
+      .sort()
+      .map((proj) => {
+        const selected = proj === this.projectName ? ' selected' : '';
+        return `<option value="${this._escapeHtml(proj)}"${selected}>${this._escapeHtml(proj)}</option>`;
+      })
+      .join('');
+
+    const rig = this.storytelling?.characterRig;
+    const modelTag = rig?.modelType === 'js-module'
+      ? 'JS 3D'
+      : rig?.modelType === 'glb'
+        ? 'GLB'
+        : 'Fallback';
 
     this.el.innerHTML = `
       <div class="hud-top">
         <div class="hud-meta">
+          <label class="hud-project-wrap" title="Projeto ativo em projects/">
+            <span class="hud-project-label">PROJETO</span>
+            <select class="hud-project-select" data-el="project-select" aria-label="Selecionar projeto">
+              ${projectOptions}
+            </select>
+          </label>
           <span class="hud-beat-pill" data-el="beat">GANCHO</span>
           <span class="hud-chip" data-el="module-take">motion • dollyIn</span>
-          <span class="hud-title">${this._escapeHtml(titulo)}</span>
+          <span class="hud-chip hud-chip-dim" title="Origem do personagem 3D">${modelTag}</span>
         </div>
         <div class="hud-readout">
           <span class="hud-time" data-el="time">00:00.00 / 00:10.00</span>
@@ -72,6 +105,9 @@ export class Hud {
           </button>
           <button type="button" class="hud-btn hud-btn-ghost" data-el="prev-frame" title="Frame anterior (←)">-1f</button>
           <button type="button" class="hud-btn hud-btn-ghost" data-el="next-frame" title="Próximo frame (→)">+1f</button>
+          <button type="button" class="hud-btn hud-btn-ghost" data-el="mute" title="Ativar/Silenciar narração (M)">
+            <span data-el="mute-label">🔊 Voz</span>
+          </button>
         </div>
 
         <button type="button" class="hud-btn hud-btn-export" data-el="export">
@@ -83,6 +119,7 @@ export class Hud {
 
     this.container.appendChild(this.el);
 
+    this.projectSelect = this.el.querySelector('[data-el="project-select"]');
     this.beatEl = this.el.querySelector('[data-el="beat"]');
     this.moduleTakeEl = this.el.querySelector('[data-el="module-take"]');
     this.captionEl = this.el.querySelector('[data-el="caption"]');
@@ -91,6 +128,11 @@ export class Hud {
     this.playLabel = this.el.querySelector('[data-el="play-label"]');
     this.prevFrameBtn = this.el.querySelector('[data-el="prev-frame"]');
     this.nextFrameBtn = this.el.querySelector('[data-el="next-frame"]');
+    this.muteBtn = this.el.querySelector('[data-el="mute"]');
+    this.muteLabel = this.el.querySelector('[data-el="mute-label"]');
+    if (!this.audioSync?.hasAudio) {
+      this.muteBtn.style.display = 'none';
+    }
     this.scrubber = this.el.querySelector('[data-el="scrubber"]');
     this.timeEl = this.el.querySelector('[data-el="time"]');
     this.frameEl = this.el.querySelector('[data-el="frame"]');
@@ -99,9 +141,25 @@ export class Hud {
   }
 
   _bindEvents() {
+    this.projectSelect.addEventListener('change', () => {
+      const nextProject = this.projectSelect.value;
+      if (!nextProject || nextProject === this.projectName) return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('project', nextProject);
+      window.location.href = url.toString();
+    });
+
     this.playBtn.addEventListener('click', () => {
       if (this.recorder.isRecording) return;
+      this.audioSync?.ensureContext();
       this.timeline.togglePlay();
+    });
+
+    this.muteBtn.addEventListener('click', () => {
+      if (!this.audioSync) return;
+      this.audioSync.ensureContext();
+      const muted = this.audioSync.toggleMute();
+      this.muteLabel.textContent = muted ? '🔇 Mudo' : '🔊 Voz';
     });
 
     this.prevFrameBtn.addEventListener('click', () => {
@@ -144,12 +202,22 @@ export class Hud {
 
     this._onKeyDown = (e) => {
       if (this.recorder.isRecording) return;
-      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName) && e.target !== this.scrubber) {
+      if (
+        e.target &&
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) &&
+        e.target !== this.scrubber
+      ) {
         return;
       }
       if (e.code === 'Space') {
         e.preventDefault();
+        this.audioSync?.ensureContext();
         this.timeline.togglePlay();
+      } else if (e.code === 'KeyM' && this.audioSync?.hasAudio) {
+        e.preventDefault();
+        this.audioSync.ensureContext();
+        const muted = this.audioSync.toggleMute();
+        this.muteLabel.textContent = muted ? '🔇 Mudo' : '🔊 Voz';
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
         const prev = Math.max(0, this.timeline.getCurrentFrame() - 1);
@@ -169,9 +237,11 @@ export class Hud {
       return;
     }
 
+    this.audioSync?.ensureContext();
     this._setExportingState(true, 0);
 
     this.recorder.startExport({
+      filename: `${this.projectName}-prototipo.webm`,
       onProgress: (progress) => {
         this._setExportingState(true, progress);
       },
@@ -196,6 +266,7 @@ export class Hud {
 
   _setExportingState(recording, progress) {
     this.el.classList.toggle('is-recording', recording);
+    this.projectSelect.disabled = recording;
     this.playBtn.disabled = recording;
     this.prevFrameBtn.disabled = recording;
     this.nextFrameBtn.disabled = recording;
@@ -221,7 +292,6 @@ export class Hud {
     const padLen = String(totalFrames).length;
     this.frameEl.textContent = `Frame ${String(frame).padStart(padLen, '0')} / ${totalFrames} @ ${fps}fps`;
 
-    // Atualiza indicador de beat narrativo e fala atual.
     const narrative = this.storytelling?.getNarrativeStateAtTime(time);
     if (narrative) {
       this.beatEl.textContent = narrative.beatLabel;

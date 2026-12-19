@@ -38,7 +38,7 @@ export class MotionModule {
           title: cena.card?.titulo || `${(cena.beat || 'motion').toUpperCase()} • MOTION`,
           subtitle: cena.card?.subtitulo || `TAKE: ${(cena.take || 'dollyIn').toUpperCase()}`,
           metric: cena.card?.metrica || `60 FPS`,
-          position: isSecond ? [-1.15, 2.35, -1.1] : [1.05, 1.95, -0.35]
+          position: isSecond ? [-0.95, 2.1, -1.1] : [0.68, 1.82, -0.55]
         });
         cardCount++;
         kineticNodes.push({ node: obj, baseScale: 1.0, delay: 0.08 * cardCount });

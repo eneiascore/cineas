@@ -74,6 +74,7 @@ export class StorytellingModule {
     this.timeline = context.timeline;
     this.director = context.director;
     this.assetLoader = context.assetLoader;
+    this.audioSync = context.audioSync || null;
     this.registry = context.registry;
 
     this.roteiro = null;
@@ -101,13 +102,21 @@ export class StorytellingModule {
 
     const firstPalette = this._getBeatPalette(cenas[0].beat);
 
-    // 1. Inicializa o ator/personagem (com fallback estilizado automático se não houver .glb).
+    // 1. Carrega e decodifica narrações (.wav / .mp3) das cenas via AudioSync.
+    if (this.audioSync) {
+      await this.audioSync.loadClips(cenas, this.assetLoader);
+    }
+
+    // 2. Inicializa o ator/personagem (busca .js da CLI -> .glb -> avatar procedural fallback).
+    const charCfg = roteiro.contextoNarrativo?.personagem || {};
     this.characterRig = new CharacterRig({
       assetLoader: this.assetLoader,
-      timeline: this.timeline
+      timeline: this.timeline,
+      audioSync: this.audioSync
     });
     await this.characterRig.init({
-      modelUrl: roteiro.contextoNarrativo?.personagem?.src || null,
+      modelName: charCfg.modelo || null,
+      modelUrl: charCfg.src || null,
       accentColor: firstPalette.corDestaque
     });
     this.engine.scene.add(this.characterRig.root);
@@ -119,11 +128,6 @@ export class StorytellingModule {
     for (let i = 0; i < cenas.length; i++) {
       const cena = cenas[i];
       const palette = this._getBeatPalette(cena.beat);
-
-      // Pré-carregamento não bloqueante de áudio .mp3 futuro (Gemini TTS).
-      if (cena.audio) {
-        this.assetLoader.loadAudio(cena.audio);
-      }
 
       // Resolve o módulo especialista via ModuleRegistry (Open/Closed Principle).
       const moduleName = cena.modulo || 'motion';
@@ -145,11 +149,12 @@ export class StorytellingModule {
         handle
       });
 
-      // Posição harmoniosa do personagem por módulo/beat para composição vertical 9:16.
+      // Posição harmoniosa do personagem por módulo/beat para composição vertical 9:16,
+      // mantendo cabeça e boca no terço superior/central e terço inferior livre para legendas.
       const defaultCharPos =
         moduleName === 'showcase'
-          ? [-1.18, -1.7, 0.95]
-          : [-0.92, -1.68, 1.05];
+          ? [-0.9, -0.96, 0.72]
+          : [-0.82, -0.92, 0.95];
 
       characterCues.push({
         start: cena.inicio,
@@ -157,21 +162,21 @@ export class StorytellingModule {
         pose: cena.personagem?.pose || 'apresentacao',
         boca: cena.personagem?.boca ?? 0.8,
         position: cena.personagem?.posicao || defaultCharPos,
-        rotationY: cena.personagem?.rotacaoY ?? (moduleName === 'showcase' ? 0.44 : 0.28),
+        rotationY: cena.personagem?.rotacaoY ?? (moduleName === 'showcase' ? 0.4 : 0.28),
         scale: cena.personagem?.escala ?? 1.0
       });
 
-      // Agenda Take cinematográfico no Director.
+      // Agenda Take cinematográfico no Director com lookAt mais baixo para subir o sujeito no quadro.
       const isShowcase = moduleName === 'showcase';
       this.director.scheduleShot({
         id: cena.id,
         take: cena.take || 'dollyIn',
         start: cena.inicio,
         end: cena.fim,
-        anchor: isShowcase ? [0.15, 0.55, 0] : [0, 0.72, 0],
-        distance: isShowcase ? 6.1 : 7.0,
-        elevation: isShowcase ? 1.15 : 1.45,
-        fov: isShowcase ? 40 : 42,
+        anchor: cena.camera?.lookAt || (isShowcase ? [0.05, 0.12, 0] : [0, 0.16, 0]),
+        distance: isShowcase ? 6.8 : 7.0,
+        elevation: isShowcase ? 0.96 : 1.08,
+        fov: isShowcase ? 41 : 42,
         params: cena.takeParams || {}
       });
     }
@@ -179,10 +184,12 @@ export class StorytellingModule {
     this.characterRig.setNarrativeCues(characterCues);
 
     // 3. Registra sincronização determinística mestre na Timeline.
-    this._unregisterSync = this.timeline.registerSyncHandler((time) => this.syncAtTime(time));
+    this._unregisterSync = this.timeline.registerSyncHandler((time, state) => {
+      this.syncAtTime(time, state?.isPlaying ?? false);
+    });
 
     // Sincroniza estado inicial no Frame 0.
-    this.syncAtTime(0);
+    this.syncAtTime(0, false);
   }
 
   _getBeatPalette(beat) {
@@ -230,9 +237,11 @@ export class StorytellingModule {
    * Reconstrói 100% deterministicamente atmosfera narrativa, iluminação, fog,
    * visibilidade/estado dos módulos especialistas, personagem e legenda em `time`.
    */
-  syncAtTime(time) {
+  syncAtTime(time, isPlaying = false) {
     const active = this._findActiveEntry(time);
     if (!active) return;
+
+    this.audioSync?.syncPlayback(time, isPlaying);
 
     const prev = active.index > 0 ? this.sceneEntries[active.index - 1] : active;
     const blend = active.index === 0 ? 1 : smoothstep(active.cena.inicio, active.cena.inicio + 0.65, time);
@@ -337,12 +346,12 @@ export class StorytellingModule {
     ctx.fillStyle = topGrad;
     ctx.fillRect(0, 0, VIDEO_WIDTH, 300);
 
-    const botGrad = ctx.createLinearGradient(0, VIDEO_HEIGHT - 680, 0, VIDEO_HEIGHT);
+    const botGrad = ctx.createLinearGradient(0, VIDEO_HEIGHT - 560, 0, VIDEO_HEIGHT);
     botGrad.addColorStop(0, 'rgba(3, 6, 16, 0)');
-    botGrad.addColorStop(0.55, 'rgba(3, 6, 16, 0.54)');
+    botGrad.addColorStop(0.5, 'rgba(3, 6, 16, 0.54)');
     botGrad.addColorStop(1, 'rgba(3, 6, 16, 0.88)');
     ctx.fillStyle = botGrad;
-    ctx.fillRect(0, VIDEO_HEIGHT - 680, VIDEO_WIDTH, 680);
+    ctx.fillRect(0, VIDEO_HEIGHT - 560, VIDEO_WIDTH, 560);
 
     // Pill superior indicando o Beat narrativo + Módulo + Take.
     const beatLabel = BEAT_LABELS[cena.beat] || String(cena.beat || 'STORY').toUpperCase();
@@ -375,37 +384,38 @@ export class StorytellingModule {
     ctx.fillText(headerText, pillX + 50, pillY + pillH / 2 + 1);
     ctx.restore();
 
-    // Legenda sincronizada na zona segura vertical (acima da HUD interativa).
+    // Legenda ancorada no terço inferior (respeitando margem segura inferior de 200px para Reels/TikTok).
     if (cena.fala) {
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.translate(0, slideY);
 
-      const boxW = 920;
+      const boxW = 940;
       const boxX = (VIDEO_WIDTH - boxW) / 2;
-      const padX = 48;
-      const padY = 34;
-      const lineH = 58;
+      const padX = 44;
+      const padY = 26;
+      const lineH = 50;
+      const bottomSafeMargin = 200;
 
-      ctx.font = '700 42px "Inter", "Segoe UI", system-ui, sans-serif';
+      ctx.font = '700 38px "Inter", "Segoe UI", system-ui, sans-serif';
       const lines = this._wrapText(ctx, cena.fala, boxW - padX * 2);
-      const boxH = lines.length * lineH + padY * 2 + 18;
-      const boxY = VIDEO_HEIGHT - 360 - boxH;
+      const boxH = lines.length * lineH + padY * 2 + 16;
+      const boxY = VIDEO_HEIGHT - bottomSafeMargin - boxH;
 
-      this._roundRect(ctx, boxX, boxY, boxW, boxH, 28);
-      ctx.fillStyle = 'rgba(8, 12, 24, 0.78)';
+      this._roundRect(ctx, boxX, boxY, boxW, boxH, 26);
+      ctx.fillStyle = 'rgba(8, 12, 24, 0.80)';
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       ctx.stroke();
 
       // Barra de progresso do beat atual.
-      this._roundRect(ctx, boxX + 46, boxY + 18, boxW - 92, 6, 3);
+      this._roundRect(ctx, boxX + 44, boxY + 16, boxW - 88, 5, 3);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
       ctx.fill();
-      const fillW = (boxW - 92) * sceneProgress;
+      const fillW = (boxW - 88) * sceneProgress;
       if (fillW > 4) {
-        this._roundRect(ctx, boxX + 46, boxY + 18, fillW, 6, 3);
+        this._roundRect(ctx, boxX + 44, boxY + 16, fillW, 5, 3);
         ctx.fillStyle = accentHex;
         ctx.fill();
       }
@@ -413,7 +423,7 @@ export class StorytellingModule {
       ctx.fillStyle = '#f8fafc';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const startY = boxY + padY + 38;
+      const startY = boxY + padY + 34;
       for (let l = 0; l < lines.length; l++) {
         ctx.fillText(lines[l], VIDEO_WIDTH / 2, startY + l * lineH);
       }

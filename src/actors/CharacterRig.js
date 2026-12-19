@@ -13,11 +13,7 @@ function smoothstep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Biblioteca de poses determinísticas do avatar/personagem.
- * Cada valor representa rotações (radianos) e deslocamento vertical do tronco.
- */
-const POSES = {
+const FALLBACK_POSES = {
   idle: {
     torsoY: 0,
     torsoRotX: 0,
@@ -81,20 +77,25 @@ const POSES = {
 };
 
 /**
- * Controlador determinístico de personagem 3D.
- * - Suporta .glb com AnimationMixer (sincronizado via Timeline.registerMixer -> setTime)
- *   e morph targets de boca (jawOpen, mouthOpen, viseme_aa, boca).
- * - Fallback automático para avatar 3D minimalista estilizado articulado se o .glb não existir.
+ * Controlador determinístico de personagem 3D (AI-Native / CLI-First).
+ * Ordem de resolução de modelo:
+ * 1. Módulo procedural `.js` em `projects/<projeto>/assets/models/<nome>.js` (contrato `createModel(THREE)`).
+ * 2. Arquivo `.glb` com `AnimationMixer` sincronizado via `setTime()` e morph targets.
+ * 3. Fallback automático para avatar 3D minimalista estilizado articulado.
  */
 export class CharacterRig {
-  constructor({ assetLoader, timeline }) {
+  constructor({ assetLoader, timeline, audioSync = null }) {
     this.assetLoader = assetLoader;
     this.timeline = timeline;
+    this.audioSync = audioSync;
 
     this.root = new THREE.Group();
     this.root.name = 'character-rig';
 
     this.isFallback = true;
+    this.modelType = 'fallback';
+    this.modelSource = null;
+    this.customControls = null;
     this.mixer = null;
     this.unregisterMixer = null;
     this.morphTargets = [];
@@ -103,15 +104,30 @@ export class CharacterRig {
     this.cues = [];
   }
 
-  async init({ modelUrl = null, accentColor = '#38bdf8' } = {}) {
-    if (modelUrl) {
-      const loaded = await this.assetLoader.loadGLB(modelUrl, {
+  async init({ modelName = null, modelUrl = null, accentColor = '#38bdf8' } = {}) {
+    const modelRef = modelName || modelUrl;
+
+    if (modelRef) {
+      const loaded = await this.assetLoader.loadModel(modelRef, {
         targetSize: 2.8,
-        centerY: false
+        centerY: false,
+        accentColor
       });
 
-      if (!loaded.isFallback) {
+      if (loaded.type === 'js-module' && loaded.group) {
         this.isFallback = false;
+        this.modelType = 'js-module';
+        this.modelSource = loaded.source;
+        this.customControls = loaded.controls || null;
+        this.root.add(loaded.group);
+        this.customControls?.setAccentColor?.(accentColor);
+        return this.root;
+      }
+
+      if (loaded.type === 'glb' && !loaded.isFallback) {
+        this.isFallback = false;
+        this.modelType = 'glb';
+        this.modelSource = loaded.source;
         this.root.add(loaded.scene);
         this._setupGLBAnimations(loaded);
         this._collectMorphTargets(loaded.scene);
@@ -120,6 +136,8 @@ export class CharacterRig {
     }
 
     this.isFallback = true;
+    this.modelType = 'fallback';
+    this.modelSource = null;
     this._buildStylizedAvatar(accentColor);
     return this.root;
   }
@@ -131,7 +149,7 @@ export class CharacterRig {
     const action = this.mixer.clipAction(clip);
     action.play();
 
-    // Sincronização determinística via mixer.setTime() na Timeline mestre.
+    // Sincronização 100% determinística via mixer.setTime() na Timeline mestre.
     this.unregisterMixer = this.timeline.registerMixer(this.mixer, {
       startTime: 0,
       clipDuration: clip.duration,
@@ -180,13 +198,11 @@ export class CharacterRig {
       clearcoat: 1.0
     });
 
-    // Base flutuante energética do avatar.
     const hoverBase = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.03, 14, 48), accentMat);
     hoverBase.rotation.x = Math.PI / 2;
     hoverBase.position.y = 0.08;
     avatar.add(hoverBase);
 
-    // Tronco estilizado (pivô central para poses expressivas).
     const torso = new THREE.Group();
     torso.position.y = 0.92;
     avatar.add(torso);
@@ -196,12 +212,10 @@ export class CharacterRig {
     chest.receiveShadow = true;
     torso.add(chest);
 
-    // Núcleo luminoso no peito.
     const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), accentMat);
     core.position.set(0, 0.08, 0.34);
     torso.add(core);
 
-    // Cabeça articulada com visor, olhos expressivos e boca animada.
     const head = new THREE.Group();
     head.position.set(0, 0.78, 0);
     torso.add(head);
@@ -217,7 +231,6 @@ export class CharacterRig {
     visor.scale.set(0.95, 1.0, 0.55);
     head.add(visor);
 
-    // Olhos luminosos com piscar determinístico.
     const eyeGeo = new THREE.CapsuleGeometry(0.032, 0.045, 6, 12);
     const leftEye = new THREE.Mesh(eyeGeo, accentMat);
     leftEye.position.set(-0.1, 0.06, 0.305);
@@ -225,13 +238,11 @@ export class CharacterRig {
     rightEye.position.set(0.1, 0.06, 0.305);
     head.add(leftEye, rightEye);
 
-    // Boca luminosa sincronizada com a fala (`boca`).
     const mouth = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.13, 6, 12), accentMat);
     mouth.rotation.z = Math.PI / 2;
     mouth.position.set(0, -0.075, 0.305);
     head.add(mouth);
 
-    // Braço esquerdo (pivô no ombro).
     const leftArm = new THREE.Group();
     leftArm.position.set(-0.47, 0.22, 0);
     torso.add(leftArm);
@@ -245,7 +256,6 @@ export class CharacterRig {
     leftHand.position.y = -0.56;
     leftArm.add(leftHand);
 
-    // Braço direito (pivô no ombro).
     const rightArm = new THREE.Group();
     rightArm.position.set(0.47, 0.22, 0);
     torso.add(rightArm);
@@ -275,30 +285,36 @@ export class CharacterRig {
   }
 
   /**
-   * Registra a sequência de cues de personagem extraída das cenas do roteiro.
+   * Registra a sequência de cues do roteiro e agenda `controls.setPose(pose, tl, inicio)`
+   * diretamente na Timeline GSAP quando o modelo `.js` da CLI fornecer controles.
    */
   setNarrativeCues(cues) {
     this.cues = cues.map((c) => ({
       start: c.start,
       end: c.end,
-      pose: POSES[c.pose] ? c.pose : 'idle',
+      pose: c.pose || 'idle',
       boca: clamp(Number(c.boca ?? 0), 0, 1),
       position: c.position || [-1.05, -1.65, 0.85],
       rotationY: c.rotationY ?? 0.34,
       scale: c.scale ?? 1.0
     }));
+
+    if (typeof this.customControls?.setPose === 'function') {
+      const tl = this.timeline.gsapTimeline;
+      for (const cue of this.cues) {
+        this.customControls.setPose(cue.pose, tl, cue.start);
+      }
+    }
   }
 
   setAccentColor(color) {
+    this.customControls?.setAccentColor?.(color);
     for (const mat of this.accentMaterials) {
       mat.color.set(color);
       mat.emissive.set(color);
     }
   }
 
-  /**
-   * Reconstrói o estado exato de posição, pose, respiração, piscar e boca em qualquer tempo `t`.
-   */
   syncAtTime(time) {
     if (this.cues.length === 0) return;
 
@@ -314,10 +330,8 @@ export class CharacterRig {
 
     const curr = this.cues[activeIdx];
     const prev = activeIdx > 0 ? this.cues[activeIdx - 1] : curr;
-
     const blend = activeIdx === 0 ? 1 : smoothstep(curr.start, curr.start + 0.42, time);
 
-    // Posição e orientação global determinísticas.
     const posX = lerp(prev.position[0], curr.position[0], blend);
     const posY = lerp(prev.position[1], curr.position[1], blend);
     const posZ = lerp(prev.position[2], curr.position[2], blend);
@@ -328,24 +342,37 @@ export class CharacterRig {
     this.root.rotation.y = rotY;
     this.root.scale.setScalar(sc);
 
-    // Calcula abertura determinística da boca (silabação sincronizada ao trecho da fala).
-    const speakWindow =
-      smoothstep(curr.start + 0.08, curr.start + 0.2, time) *
-      (1 - smoothstep(curr.end - 0.24, curr.end - 0.06, time));
-    const syllableWave =
-      Math.abs(Math.sin(time * 13.5)) * 0.62 +
-      Math.abs(Math.sin(time * 22.0 + 1.3)) * 0.38;
-    const mouthOpen = clamp(curr.boca * speakWindow * syllableWave, 0, 1);
+    // Lip-sync determinístico: usa o RMS pré-analisado do AudioSync (`getAmplitudeAt(t)`)
+    // para reagir ao volume real da voz gerada pelo Gemini TTS, com fallback procedural limpo.
+    const voiceAmp = this.audioSync?.getAmplitudeAt(time);
+    let mouthOpen;
+    if (typeof voiceAmp === 'number') {
+      mouthOpen = clamp(voiceAmp * Math.max(0.7, curr.boca), 0, 1);
+    } else {
+      const speakWindow =
+        smoothstep(curr.start + 0.08, curr.start + 0.2, time) *
+        (1 - smoothstep(curr.end - 0.24, curr.end - 0.06, time));
+      const syllableWave =
+        Math.abs(Math.sin(time * 13.5)) * 0.62 +
+        Math.abs(Math.sin(time * 22.0 + 1.3)) * 0.38;
+      mouthOpen = clamp(curr.boca * speakWindow * syllableWave, 0, 1);
+    }
 
-    // Aplica morph targets em modelos .glb se existirem.
+    // 1. Controles do modelo procedural `.js` gerado pela CLI.
+    if (this.customControls) {
+      this.customControls.setMouthOpen?.(mouthOpen);
+      this.customControls.updateAtTime?.(time);
+    }
+
+    // 2. Morph targets de modelos `.glb`.
     for (const mt of this.morphTargets) {
       mt.mesh.morphTargetInfluences[mt.index] = mouthOpen;
     }
 
-    // Aplica poses e boca no avatar procedural estilizado.
+    // 3. Fallback procedural estilizado embutido.
     if (this.parts) {
-      const pPrev = POSES[prev.pose] || POSES.idle;
-      const pCurr = POSES[curr.pose] || POSES.idle;
+      const pPrev = FALLBACK_POSES[prev.pose] || FALLBACK_POSES.idle;
+      const pCurr = FALLBACK_POSES[curr.pose] || FALLBACK_POSES.idle;
 
       const breath = Math.sin(time * 2.8) * 0.04;
       const talkBob = mouthOpen * 0.045;
@@ -358,22 +385,18 @@ export class CharacterRig {
       this.parts.head.rotation.y = lerp(pPrev.headRotY, pCurr.headRotY, blend) + Math.sin(time * 1.4) * 0.05;
       this.parts.head.rotation.z = lerp(pPrev.headRotZ, pCurr.headRotZ, blend);
 
-      const gesturePulse = Math.sin(time * 4.2) * 0.07 * curr.boca * speakWindow;
+      const gesturePulse = Math.sin(time * 4.2) * 0.07 * curr.boca * (0.35 + mouthOpen * 0.65);
       this.parts.leftArm.rotation.x = lerp(pPrev.leftArmX, pCurr.leftArmX, blend) + gesturePulse;
       this.parts.leftArm.rotation.z = lerp(pPrev.leftArmZ, pCurr.leftArmZ, blend);
       this.parts.rightArm.rotation.x = lerp(pPrev.rightArmX, pCurr.rightArmX, blend) - gesturePulse;
       this.parts.rightArm.rotation.z = lerp(pPrev.rightArmZ, pCurr.rightArmZ, blend);
 
-      // Piscar determinístico a cada ~3.1s.
       const blinkCycle = time % 3.1;
       const eyeScaleY = blinkCycle > 2.96 && blinkCycle < 3.07 ? 0.14 : 1.0;
       this.parts.leftEye.scale.y = eyeScaleY;
       this.parts.rightEye.scale.y = eyeScaleY;
 
-      // Boca articulada (escala em altura/largura conforme intensidade da fala).
       this.parts.mouth.scale.set(0.85 + mouthOpen * 1.65, 0.9 + mouthOpen * 0.35, 1);
-
-      // Pulso do núcleo no peito e base flutuante.
       this.parts.core.rotation.y = time * 1.8;
       this.parts.hoverBase.scale.setScalar(0.95 + Math.sin(time * 3.5) * 0.06);
     }

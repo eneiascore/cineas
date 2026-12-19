@@ -18,9 +18,9 @@ export class Engine {
     this._initBaseLights();
     this._initEnvironment();
 
-    this._onResize = () => this.fitToViewport();
+    this._onResize = () => this.ensureInternalResolution();
     window.addEventListener('resize', this._onResize);
-    this.fitToViewport();
+    this.ensureInternalResolution();
   }
 
   _initRenderer() {
@@ -31,10 +31,10 @@ export class Engine {
       preserveDrawingBuffer: true
     });
 
-    // Buffer interno travado exatamente em 1080x1920 (9:16),
-    // mantendo o dimensionamento responsivo via CSS (updateStyle = false).
+    // Buffer interno travado permanentemente em 1080x1920 (9:16).
+    // O enquadramento responsivo na janela ocorre exclusivamente via CSS (aspect-ratio: 9 / 16).
     this.renderer.setPixelRatio(1);
-    this.renderer.setSize(this.width, this.height, false);
+    this.renderer.setSize(VIDEO_WIDTH, VIDEO_HEIGHT, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -44,6 +44,8 @@ export class Engine {
 
     this.canvas = this.renderer.domElement;
     this.canvas.id = 'cineas-canvas';
+    this.canvas.width = VIDEO_WIDTH;
+    this.canvas.height = VIDEO_HEIGHT;
     this.container.appendChild(this.canvas);
   }
 
@@ -120,31 +122,21 @@ export class Engine {
     roomEnv.dispose();
   }
 
-  fitToViewport() {
-    if (this.renderMode) {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const scale = Math.min(vw / this.width, vh / this.height);
-      this.canvas.style.width = `${Math.round(this.width * scale)}px`;
-      this.canvas.style.height = `${Math.round(this.height * scale)}px`;
-      return;
+  /**
+   * Garante que a resolução interna do WebGLRenderer nunca saia de 1080x1920,
+   * mesmo após redimensionamentos da janela do navegador.
+   */
+  ensureInternalResolution() {
+    if (this.renderer.getPixelRatio() !== 1) {
+      this.renderer.setPixelRatio(1);
     }
-
-    const paddingY = 20;
-    const paddingX = 20;
-    const availW = Math.max(120, window.innerWidth - paddingX * 2);
-    const availH = Math.max(200, window.innerHeight - paddingY * 2);
-
-    let displayH = availH;
-    let displayW = displayH * VIDEO_ASPECT;
-
-    if (displayW > availW) {
-      displayW = availW;
-      displayH = displayW / VIDEO_ASPECT;
+    if (this.canvas.width !== VIDEO_WIDTH || this.canvas.height !== VIDEO_HEIGHT) {
+      this.renderer.setSize(VIDEO_WIDTH, VIDEO_HEIGHT, false);
     }
-
-    this.canvas.style.width = `${Math.floor(displayW)}px`;
-    this.canvas.style.height = `${Math.floor(displayH)}px`;
+    if (Math.abs(this.camera.aspect - VIDEO_ASPECT) > 0.0001) {
+      this.camera.aspect = VIDEO_ASPECT;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   setAtmosphere({

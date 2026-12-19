@@ -1,13 +1,29 @@
-# Scripts de Automação (Etapas Futuras)
+# Scripts CLI & Automação
 
-Esta pasta concentrará os scripts Node.js para produção automatizada em alta qualidade:
+## `new-project.js` (Disponível)
+Cria um novo projeto isolado em `projects/<slug>/` com toda a árvore padrão (`roteiro.json`, `references/`, `assets/models/`, `assets/images/`, `assets/audio/`, `output/`).
 
-## `tts-gemini.js` (Etapa 2 — Narração com Gemini TTS)
-- Lê o arquivo de roteiro em `src/roteiros/<roteiro>.json`.
-- Envia o texto de `narracao` de cada cena para a API Gemini TTS.
-- Salva os arquivos de áudio gerados em `public/assets/audio/` e atualiza opcionalmente os tempos de `inicio`/`fim` do roteiro conforme a duração real da voz.
+```bash
+npm run new-project -- meu-novo-video
+```
 
-## `render-pro.js` (Etapa 3 — Renderização Determinística Lossless)
-- Sobe o servidor Vite localmente e abre a aplicação via **Puppeteer** com viewport `1080x1920` e query string `?mode=render` (que oculta a HUD).
-- Itera de `frame = 0` até `duration * fps - 1`, chamando `await page.evaluate((f, fps) => window.renderFrame(f, fps), frame, fps)`.
-- Captura cada frame exato em PNG/stream e envia via pipe para o **FFmpeg** (junto com as faixas de `public/assets/audio/`) para gerar o vídeo final `.mp4` (H.264/HEVC, 1080x1920, 60fps).
+## `tts-gemini.js` (Disponível — Pipeline em 2 Fases)
+Requer `GEMINI_API_KEY` configurada no `.env` (veja `.env.example`):
+
+```bash
+npm run tts -- --project=meu-novo-video
+```
+
+- **Fase A:** envia `contextoNarrativo` + todas as `cenas` para `GEMINI_TEXT_MODEL` e grava `direcaoVoz` (`tom`, `ritmo`, `instrucaoTTS`) em cada cena do `roteiro.json`.
+- **Fase B:** chama `GEMINI_TTS_MODEL` com a `instrucaoTTS` + `fala`, converte o buffer PCM para `.wav` (24kHz, 16-bit mono, Node puro), salva em `projects/<projeto>/assets/audio/<cena.id>.wav` e sincroniza automaticamente `inicio`, `fim`, `audio` e `meta.duracao` no `roteiro.json`.
+
+## `generate-tts.js` (Alternativa Offline Windows)
+Geração local offline via voz nativa do Windows (`npm run tts:local -- <projeto>`).
+
+## `render-pro.js` (Disponível — Exportação Pro MP4 1080×1920 @ 60 FPS)
+```bash
+npm run render -- --project=exemplo-storytelling
+```
+- Sobe automaticamente um servidor Vite temporário e abre `/?project=<projeto>&mode=render` via **Puppeteer** em `1080×1920` (`deviceScaleFactor: 1`).
+- Executa `window.renderFrame(frame, fps)` para cada quadro, envia os PNGs via `image2pipe` para o `ffmpeg-static`, mixa todos os `.wav` das cenas com `adelay` + `amix` e salva `projects/<projeto>/output/final.mp4` (`libx264`, `yuv420p`, `aac`).
+- Suporta `--max-frames=<N>` para testes rápidos e `--output=<nome.mp4>` para nome customizado.

@@ -2,20 +2,159 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
+function isAbsoluteUrl(url) {
+  return /^(https?:)?\/\//i.test(url) || url.startsWith('/');
+}
+
 export class AssetLoader {
-  constructor(renderer = null) {
+  constructor(renderer = null, { projectName = 'exemplo-storytelling' } = {}) {
     this.renderer = renderer;
+    this.projectName = projectName;
     this.gltfLoader = new GLTFLoader();
     this.textureLoader = new THREE.TextureLoader();
 
+    this.jsModuleCache = new Map();
     this.gltfCache = new Map();
     this.textureCache = new Map();
     this.audioCache = new Map();
   }
 
+  setProject(projectName) {
+    this.projectName = projectName;
+  }
+
+  getProjectAssetUrl(subdir, filename) {
+    if (!filename) return null;
+    if (isAbsoluteUrl(filename)) return filename;
+    const clean = filename.replace(/^\.?\//, '');
+    if (clean.startsWith(`${subdir}/`) || clean.startsWith('assets/')) {
+      return `/projects/${encodeURIComponent(this.projectName)}/${clean}`;
+    }
+    return `/projects/${encodeURIComponent(this.projectName)}/${subdir}/${clean}`;
+  }
+
+  /**
+   * Resolução unificada de modelos 3D (AI-Native / CLI-First):
+   * 1. Tenta importar módulo procedural `.js` em `projects/<projeto>/assets/models/<nome>.js` (contrato `createModel(THREE)`).
+   * 2. Se não existir, tenta carregar `.glb` em `projects/<projeto>/assets/models/<nome>.glb` (gancho Image-to-3D / Blender).
+   * 3. Se nenhum existir, retorna fallback procedural sem quebrar a cena.
+   */
+  async loadModel(modelRef, options = {}) {
+    if (!modelRef) {
+      const fb = this._createFallbackModel(options.accentColor || '#38bdf8');
+      return {
+        type: 'fallback',
+        group: fb,
+        scene: fb,
+        controls: null,
+        animations: [],
+        isFallback: true,
+        source: null
+      };
+    }
+
+    const cleanRef = String(modelRef).trim();
+    const isExplicitGLB = /\.(glb|gltf)$/i.test(cleanRef);
+    const isExplicitJS = /\.js$/i.test(cleanRef);
+    const baseName = cleanRef.replace(/\.(js|glb|gltf)$/i, '');
+
+    // 1. Tentativa prioritária: módulo procedural Three.js criado pela CLI (`createModel(THREE)`).
+    if (!isExplicitGLB) {
+      const jsUrl = isExplicitJS
+        ? this.getProjectAssetUrl('assets/models', cleanRef)
+        : this.getProjectAssetUrl('assets/models', `${baseName}.js`);
+
+      const jsResult = await this._tryLoadProceduralJsModule(jsUrl);
+      if (jsResult) {
+        return jsResult;
+      }
+    }
+
+    // 2. Segunda tentativa: arquivo `.glb`/`.gltf` (gancho pronto para futuras APIs Image-to-3D).
+    if (!isExplicitJS) {
+      const glbUrl = isExplicitGLB
+        ? this.getProjectAssetUrl('assets/models', cleanRef)
+        : this.getProjectAssetUrl('assets/models', `${baseName}.glb`);
+
+      const glbLoaded = await this.loadGLB(glbUrl, options);
+      if (!glbLoaded.isFallback) {
+        return {
+          type: 'glb',
+          group: glbLoaded.scene,
+          scene: glbLoaded.scene,
+          rawRoot: glbLoaded.rawRoot,
+          controls: null,
+          animations: glbLoaded.animations,
+          isFallback: false,
+          source: glbUrl
+        };
+      }
+    }
+
+    // 3. Fallback inteligente sem quebrar a cena.
+    console.info(
+      `[AssetLoader] Modelo "${cleanRef}" não encontrado em projects/${this.projectName}/assets/models/ (.js ou .glb). Usando fallback procedural.`
+    );
+    const fallbackGroup = this._createFallbackModel(options.accentColor || '#38bdf8');
+    return {
+      type: 'fallback',
+      group: fallbackGroup,
+      scene: fallbackGroup,
+      controls: null,
+      animations: [],
+      isFallback: true,
+      source: null
+    };
+  }
+
+  async _tryLoadProceduralJsModule(jsUrl) {
+    try {
+      let mod;
+      if (this.jsModuleCache.has(jsUrl)) {
+        mod = await this.jsModuleCache.get(jsUrl);
+      } else {
+        // Verifica existência antes do import dinâmico para evitar ruído desnecessário.
+        const probe = await fetch(jsUrl, { method: 'HEAD' });
+        if (!probe.ok) {
+          return null;
+        }
+        const promise = import(/* @vite-ignore */ jsUrl);
+        this.jsModuleCache.set(jsUrl, promise);
+        mod = await promise;
+      }
+
+      if (typeof mod?.createModel !== 'function') {
+        console.warn(
+          `[AssetLoader] O arquivo "${jsUrl}" não exporta a função obrigatória createModel(THREE).`
+        );
+        return null;
+      }
+
+      const built = mod.createModel(THREE);
+      if (!built || !built.group) {
+        console.warn(
+          `[AssetLoader] createModel(THREE) em "${jsUrl}" deve retornar { group, controls? }.`
+        );
+        return null;
+      }
+
+      return {
+        type: 'js-module',
+        group: built.group,
+        scene: built.group,
+        controls: built.controls || null,
+        animations: [],
+        isFallback: false,
+        source: jsUrl
+      };
+    } catch (error) {
+      console.warn(`[AssetLoader] Falha ao importar módulo procedural "${jsUrl}":`, error?.message || error);
+      return null;
+    }
+  }
+
   /**
    * Carrega modelo .glb/.gltf com cache e clonagem segura para SkinnedMesh/Rig.
-   * Nunca lança exceção fatal: retorna fallback procedural sinalizado em `isFallback: true`.
    */
   async loadGLB(url, options = {}) {
     const {
@@ -35,19 +174,29 @@ export class AssetLoader {
       };
     }
 
+    const resolvedUrl = this.getProjectAssetUrl('assets/models', url);
+
     try {
       let gltf;
-      if (this.gltfCache.has(url)) {
-        gltf = await this.gltfCache.get(url);
+      if (this.gltfCache.has(resolvedUrl)) {
+        gltf = await this.gltfCache.get(resolvedUrl);
       } else {
-        const promise = this.gltfLoader.loadAsync(url);
-        this.gltfCache.set(url, promise);
+        const probe = await fetch(resolvedUrl, { method: 'HEAD' });
+        if (!probe.ok) {
+          return {
+            scene: this._createFallbackModel('#a855f7'),
+            animations: [],
+            isFallback: true
+          };
+        }
+        const promise = this.gltfLoader.loadAsync(resolvedUrl);
+        this.gltfCache.set(resolvedUrl, promise);
         gltf = await promise;
       }
 
       const cloned = SkeletonUtils.clone(gltf.scene);
       const wrapper = new THREE.Group();
-      wrapper.name = `glb:${url}`;
+      wrapper.name = `glb:${resolvedUrl}`;
 
       cloned.traverse((child) => {
         if (child.isMesh) {
@@ -92,7 +241,10 @@ export class AssetLoader {
         isFallback: false
       };
     } catch (error) {
-      console.warn(`[AssetLoader] Modelo GLB indisponível ("${url}"). Usando fallback procedural.`, error?.message || error);
+      console.warn(
+        `[AssetLoader] Modelo GLB indisponível ("${resolvedUrl}"). Usando fallback procedural.`,
+        error?.message || error
+      );
       return {
         scene: this._createFallbackModel('#a855f7'),
         animations: [],
@@ -102,8 +254,7 @@ export class AssetLoader {
   }
 
   /**
-   * Carrega foto .png (produto ou pessoa) como plano 2.5D iluminado com moldura opcional.
-   * Fallback automático para card 2.5D estilizado caso o arquivo não exista.
+   * Carrega foto .png como plano 2.5D iluminado (resolve automaticamente em projects/<projeto>/assets/images/).
    */
   async loadPhotoPlane(url, options = {}) {
     const {
@@ -122,13 +273,15 @@ export class AssetLoader {
       };
     }
 
+    const resolvedUrl = this.getProjectAssetUrl('assets/images', url);
+
     try {
       let texture;
-      if (this.textureCache.has(url)) {
-        texture = await this.textureCache.get(url);
+      if (this.textureCache.has(resolvedUrl)) {
+        texture = await this.textureCache.get(resolvedUrl);
       } else {
-        const promise = this.textureLoader.loadAsync(url);
-        this.textureCache.set(url, promise);
+        const promise = this.textureLoader.loadAsync(resolvedUrl);
+        this.textureCache.set(resolvedUrl, promise);
         texture = await promise;
       }
 
@@ -143,7 +296,7 @@ export class AssetLoader {
       const width = height * aspect;
 
       const group = new THREE.Group();
-      group.name = `photo25d:${url}`;
+      group.name = `photo25d:${resolvedUrl}`;
 
       const photoMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(width, height),
@@ -193,7 +346,10 @@ export class AssetLoader {
 
       return { object: group, isFallback: false };
     } catch (error) {
-      console.warn(`[AssetLoader] Foto PNG indisponível ("${url}"). Usando card 2.5D fallback.`, error?.message || error);
+      console.warn(
+        `[AssetLoader] Foto PNG indisponível ("${resolvedUrl}"). Usando card 2.5D fallback.`,
+        error?.message || error
+      );
       return {
         object: this._createFallbackPhotoCard(height, accentColor, label),
         isFallback: true
@@ -202,32 +358,36 @@ export class AssetLoader {
   }
 
   /**
-   * Preparação para carregamento e cache de áudios .mp3 (futuro Gemini TTS).
+   * Carregamento e cache de áudios .mp3 (resolve em projects/<projeto>/assets/audio/).
    */
   async loadAudio(url) {
     if (!url) {
       return { url: null, buffer: null, loaded: false };
     }
 
-    if (this.audioCache.has(url)) {
-      return this.audioCache.get(url);
+    const resolvedUrl = this.getProjectAssetUrl('assets/audio', url);
+    if (this.audioCache.has(resolvedUrl)) {
+      return this.audioCache.get(resolvedUrl);
     }
 
     const promise = (async () => {
       try {
-        const response = await fetch(url);
+        const response = await fetch(resolvedUrl);
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
         const arrayBuffer = await response.arrayBuffer();
-        return { url, buffer: arrayBuffer, loaded: true };
+        return { url: resolvedUrl, buffer: arrayBuffer, loaded: true };
       } catch (error) {
-        console.warn(`[AssetLoader] Áudio MP3 ainda não disponível ("${url}"). Seguindo sem áudio.`, error?.message || error);
-        return { url, buffer: null, loaded: false };
+        console.warn(
+          `[AssetLoader] Áudio MP3 ainda não disponível ("${resolvedUrl}"). Seguindo sem áudio.`,
+          error?.message || error
+        );
+        return { url: resolvedUrl, buffer: null, loaded: false };
       }
     })();
 
-    this.audioCache.set(url, promise);
+    this.audioCache.set(resolvedUrl, promise);
     return promise;
   }
 

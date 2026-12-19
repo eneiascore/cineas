@@ -1,0 +1,204 @@
+{
+  "meta": {
+    "titulo": "Cineas 3D — Arquitetura Storytelling Modular",
+    "fps": 60,
+    "duracao": 45.16,
+    "narracao": {
+      "provider": "gemini-tts",
+      "textModel": "gemini-3.5-flash-lite",
+      "ttsModel": "gemini-3.8-flash-tts",
+      "voiceName": "Orus",
+      "estiloBase": "voz masculina firme, precisa e robótica com leve cadência sintética de IA, natural e envolvente",
+      "vozesUtilizadas": [
+        "Orus"
+      ],
+      "pauseSeconds": 0.25
+    }
+  },
+  "contextoNarrativo": {
+    "tema": "Motor criativo 3D vertical dirigido por narrativa determinística",
+    "perfilVoz": "Apresentador de tecnologia masculino (estilo Jarvis): voz humana natural, firme, precisa, carismática e envolvente",
+    "personagem": {
+      "modelo": "protagonista",
+      "tipo": "robo",
+      "genero": "masculino",
+      "descricao": "Robô apresentador masculino de estúdio 3D com jaqueta tecnológica, fones iluminados e visor expressivo"
+    },
+    "paleta": {
+      "gancho": {
+        "corFundo": "#070e1f",
+        "corDestaque": "#38bdf8",
+        "corAmbiente": "#93c5fd",
+        "fogDensidade": 0.036,
+        "intensidadeAmbient": 0.58,
+        "intensidadeKey": 2.35,
+        "intensidadeRim": 58
+      },
+      "conflito": {
+        "corFundo": "#1c0817",
+        "corDestaque": "#f43f5e",
+        "corAmbiente": "#fda4af",
+        "fogDensidade": 0.068,
+        "intensidadeAmbient": 0.42,
+        "intensidadeKey": 1.85,
+        "intensidadeRim": 70
+      },
+      "virada": {
+        "corFundo": "#110a29",
+        "corDestaque": "#a855f7",
+        "corAmbiente": "#d8b4fe",
+        "fogDensidade": 0.044,
+        "intensidadeAmbient": 0.56,
+        "intensidadeKey": 2.55,
+        "intensidadeRim": 66
+      },
+      "resolucao": {
+        "corFundo": "#051a16",
+        "corDestaque": "#10b981",
+        "corAmbiente": "#6ee7b7",
+        "fogDensidade": 0.03,
+        "intensidadeAmbient": 0.68,
+        "intensidadeKey": 2.65,
+        "intensidadeRim": 60
+      }
+    },
+    "castingVoz": {
+      "voiceName": "Orus",
+      "genero": "masculina",
+      "estiloBase": "Voz masculina humana natural, firme, precisa, carismática e envolvente no estilo de um apresentador de tecnologia de alto nível",
+      "ancoraRitmo": "Velocidade conversacional constante, proximidade íntima de microfone de estúdio, projeção vocal coesa e dicção impecável",
+      "justificativa": "A voz Orus foi selecionada por entregar com perfeição o perfil de um apresentador de tecnologia masculino de alto nível, unindo firmeza, precisão e um carisma humano envolvente.",
+      "voiceHint": "voz masculina natural, firme, carismática e envolvente, estilo apresentador de tech/Jarvis, sem soar robótico"
+    }
+  },
+  "cenas": [
+    {
+      "id": "cena-01-gancho",
+      "inicio": 0,
+      "fim": 10.1,
+      "beat": "gancho",
+      "modulo": "motion",
+      "take": "dollyIn",
+      "fala": "Olá! Eu sou o apresentador do Cineas 3D. Um motor vertical onde um único roteiro dirige câmera, luz e personagem em sincronia exata.",
+      "elementos": [
+        "cenario_estudio",
+        "grid_neon",
+        "particulas_atmosfera",
+        "card_glass"
+      ],
+      "card": {
+        "titulo": "CLI-FIRST 3D",
+        "subtitulo": "MODELOS EM CÓDIGO THREE.JS",
+        "metrica": "60 FPS"
+      },
+      "personagem": {
+        "pose": "apresentacao",
+        "boca": 0.85
+      },
+      "audio": "assets/audio/cena-01-gancho.wav",
+      "audioDelay": 0.08,
+      "direcaoVoz": {
+        "voiceName": "Orus",
+        "tom": "Curioso e engajador",
+        "ritmo": "Dinâmico e convidativo",
+        "instrucaoTTS": "Velocidade conversacional constante, proximidade íntima de microfone de estúdio, projeção vocal coesa e dicção impecável. Tom curioso e engajador, ritmo dinâmico e convidativo."
+      },
+      "falaTTS": "Olá... Eu sou o apresentador do Cineas 3D — um motor vertical onde um único roteiro dirige câmera, luz e personagem em sincronia exata."
+    },
+    {
+      "id": "cena-02-conflito",
+      "inicio": 10.1,
+      "fim": 18.55,
+      "beat": "conflito",
+      "modulo": "motion",
+      "take": "handheld",
+      "fala": "Sem projetos isolados e uma timeline determinística, criar vídeos 3D vira código duplicado, pesado e fora de ritmo.",
+      "elementos": [
+        "grid_neon",
+        "esfera_energia",
+        "particulas_atmosfera",
+        "card_glass"
+      ],
+      "card": {
+        "titulo": "RISCO DE CAOS",
+        "subtitulo": "ASSETS SEM CONTRATO",
+        "metrica": "DRIFT 0%"
+      },
+      "personagem": {
+        "pose": "tensao",
+        "boca": 0.95
+      },
+      "audio": "assets/audio/cena-02-conflito.wav",
+      "audioDelay": 0.08,
+      "direcaoVoz": {
+        "voiceName": "Orus",
+        "tom": "Sério e analítico",
+        "ritmo": "Calculado e direto",
+        "instrucaoTTS": "Velocidade conversacional constante, proximidade íntima de microfone de estúdio, projeção vocal coesa e dicção impecável. Tom sério e analítico, ritmo calculado e direto."
+      },
+      "falaTTS": "Sem projetos isolados e uma timeline determinística... criar vídeos 3D vira código duplicado, pesado e fora de ritmo."
+    },
+    {
+      "id": "cena-03-virada",
+      "inicio": 18.55,
+      "fim": 34.33,
+      "beat": "virada",
+      "modulo": "showcase",
+      "take": "macroSweep",
+      "fala": "Aqui a arquitetura modular muda tudo. A CLI analisa suas referências, modela ativos em Three.js e orquestra Motion e Showcase quadro a quadro.",
+      "elementos": [
+        "cenario_estudio",
+        "pedestal",
+        "esfera_energia",
+        "card_glass"
+      ],
+      "card": {
+        "titulo": "SHOWCASE MODULE",
+        "subtitulo": "JS MODEL • GLB • PNG 2.5D",
+        "metrica": "9:16 HD"
+      },
+      "personagem": {
+        "pose": "revelacao",
+        "boca": 0.9
+      },
+      "audio": "assets/audio/cena-03-virada.wav",
+      "audioDelay": 0.08,
+      "direcaoVoz": {
+        "voiceName": "Orus",
+        "tom": "Entusiasmado e inovador",
+        "ritmo": "Crescente com foco na virada",
+        "instrucaoTTS": "Velocidade conversacional constante, proximidade íntima de microfone de estúdio, projeção vocal coesa e dicção impecável. Tom entusiasmado e inovador, ritmo crescente com foco na virada."
+      },
+      "falaTTS": "Aqui a arquitetura modular muda tudo... A CLI analisa suas referências, modela ativos em Three.js — e orquestra Motion e Showcase quadro a quadro."
+    },
+    {
+      "id": "cena-04-resolucao",
+      "inicio": 34.33,
+      "fim": 45.16,
+      "beat": "resolucao",
+      "modulo": "showcase",
+      "take": "orbitSlow",
+      "fala": "Arraste a linha do tempo sem perder um quadro, exporte seu vídeo em WebM agora ou renderize em 60fps.",
+      "elementos": [
+        "cenario_estudio",
+        "grid_neon",
+        "pedestal",
+        "esfera_energia",
+        "particulas_atmosfera"
+      ],
+      "personagem": {
+        "pose": "celebracao",
+        "boca": 0.82
+      },
+      "audio": "assets/audio/cena-04-resolucao.wav",
+      "audioDelay": 0.08,
+      "direcaoVoz": {
+        "voiceName": "Orus",
+        "tom": "Confiante e triunfante",
+        "ritmo": "Fluido e conclusivo",
+        "instrucaoTTS": "Velocidade conversacional constante, proximidade íntima de microfone de estúdio, projeção vocal coesa e dicção impecável. Tom confiante e triunfante, ritmo fluido e conclusivo."
+      },
+      "falaTTS": "Arraste a linha do tempo sem perder um quadro... exporte seu vídeo em WebM agora — ou renderize em sessenta frames por segundo."
+    }
+  ]
+}

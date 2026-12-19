@@ -1,20 +1,31 @@
 export class Recorder {
-  constructor(canvas, timeline) {
+  constructor(canvas, timeline, audioSync = null, engine = null) {
     this.canvas = canvas;
     this.timeline = timeline;
+    this.audioSync = audioSync;
+    this.engine = engine;
     this.mediaRecorder = null;
     this.stream = null;
+    this.videoStream = null;
     this.chunks = [];
     this.isRecording = false;
     this._cleanupFns = [];
   }
 
-  static getSupportedMimeType() {
-    const candidates = [
-      'video/webm;codecs=vp9',
-      'video/webm;codecs=vp8',
-      'video/webm'
-    ];
+  static getSupportedMimeType(withAudio = false) {
+    const candidates = withAudio
+      ? [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ]
+      : [
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ];
     for (const mime of candidates) {
       if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mime)) {
         return mime;
@@ -34,7 +45,9 @@ export class Recorder {
       return;
     }
 
-    const mimeType = Recorder.getSupportedMimeType();
+    const audioStream = this.audioSync?.hasAudio ? this.audioSync.getRecordingStream() : null;
+    const hasAudioTrack = Boolean(audioStream && audioStream.getAudioTracks().length > 0);
+    const mimeType = Recorder.getSupportedMimeType(hasAudioTrack);
     if (!mimeType) {
       const err = new Error('Nenhum codec WebM suportado foi encontrado neste navegador.');
       onError?.(err);
@@ -45,11 +58,21 @@ export class Recorder {
       this.isRecording = true;
       this.chunks = [];
 
+      // Garante resolução interna travada em 1080x1920 (9:16) antes de iniciar a captura.
+      this.engine?.ensureInternalResolution?.();
+
       // Reinicia no frame 0 de forma determinística antes de iniciar a gravação.
       this.timeline.pause();
       this.timeline.seekTime(0);
+      this.engine?.render?.();
 
-      this.stream = this.canvas.captureStream(this.timeline.fps);
+      this.videoStream = this.canvas.captureStream(this.timeline.fps);
+      const tracks = [...this.videoStream.getVideoTracks()];
+      if (hasAudioTrack) {
+        tracks.push(...audioStream.getAudioTracks());
+      }
+      this.stream = new MediaStream(tracks);
+
       this.mediaRecorder = new MediaRecorder(this.stream, {
         mimeType,
         videoBitsPerSecond: bitrate
@@ -145,12 +168,13 @@ export class Recorder {
     }
     this._cleanupFns = [];
 
-    if (this.stream) {
-      for (const track of this.stream.getTracks()) {
+    if (this.videoStream) {
+      for (const track of this.videoStream.getTracks()) {
         track.stop();
       }
-      this.stream = null;
+      this.videoStream = null;
     }
+    this.stream = null;
     this.mediaRecorder = null;
   }
 }
