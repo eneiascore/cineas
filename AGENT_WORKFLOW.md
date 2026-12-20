@@ -20,7 +20,7 @@ projects/<nome-do-projeto>/
 ├── roteiro.json        # Roteiro narrativo (meta, contextoNarrativo, cenas)
 ├── references/         # Fotos de referência enviadas pelo usuário
 ├── assets/
-│   ├── models/         # Modelos 3D .js gerados pela CLI (ou .glb futuros)
+│   ├── models/         # Modelos 3D .js procedurais gerados pela CLI
 │   ├── images/         # Texturas ou recortes PNG 2.5D
 │   └── audio/          # Áudios de narração (.mp3)
 └── output/             # Vídeos exportados (.webm / .mp4)
@@ -33,11 +33,20 @@ projects/<nome-do-projeto>/
 ### Passo 2 — Inspecionar as Fotos de Referência (`references/`)
 Antes de escrever código 3D:
 1. Liste e inspecione visualmente todas as imagens em `projects/<nome-do-projeto>/references/` (pessoas, produtos, embalagens, cenários).
-2. Extraia uma ficha técnica visual mental/estruturada:
-   - **Silhueta e proporções:** formato principal, dimensões relativas, acessórios marcantes (óculos, boné, fone, tampa, solado, tela, etc.).
-   - **Paleta de cores exata (Hex):** cores predominantes, secundárias e pontos de luz/destaque.
-   - **Materiais PBR:** fosco (`roughness: 0.7`), metálico (`metalness: 0.85`), vidro/acrílico (`clearcoat: 1.0`), emissivo (`emissiveIntensity`).
-   - **Traços expressivos (para personagens):** cabelo/corte, roupa, cor da pele/visor, postura típica.
+2. Extraia uma ficha técnica visual estruturada:
+   - **Formato geral do rosto e anatomia (CRÍTICO para avatares humanos):** avalie o formato real do rosto (quadrado, retangular, oval, alongado), largura das têmporas, definição do maxilar/queixo, altura da testa e como o corte de cabelo molda a silhueta facial.
+   - **Silhueta corporal e proporções:** porte atlético/esguio/robusto, largura de ombros, caimento da roupa, acessórios marcantes (óculos, relógio, boné, fone, tênis).
+   - **Paleta de cores calibrada para WebGL (`ACESFilmicToneMapping`):** escolha tons de pele ~15–20% mais profundos e quentes do que a amostra crua da foto, pois a iluminação de estúdio + ACESFilmic tende a clarear peles médias/morenas.
+   - **Materiais PBR:** `flatShading: true` low-poly moderno em roupas, cabelo e acessórios estruturados; superfície suave (`roughness: 0.6–0.7`) no rosto; acetato brilhante em óculos; metal escovado em relógios/detalhes.
+
+#### Direção de Arte Obrigatória para Avatares 3D Estilizados (Low-Poly Moderno)
+Ao construir avatares humanos em `assets/models/*.js`, siga rigorosamente estas regras estéticas:
+1. **Nunca use "cabeça de balão/ovo" genérica:** deforme os vértices da cabeça para refletir o formato real do rosto da foto (ex.: têmporas mais retas e maxilar definido para rostos quadrados/retangulares), garantindo estética atraente e proporcional.
+2. **Cabelo como malha unificada esculpida (PROIBIDO bolinhas/esferas soltas):** modele o cabelo como uma única malha low-poly facetada (`flatShading: true`) alinhada à linha real da testa e das têmporas — nunca espalhe dezenas de esferas soltas tentando simular cabelo cacheado.
+3. **Boca contínua e integrada à pele (PROIBIDO peças rosadas soltas):** use curvas contínuas (`TubeGeometry` / `CatmullRomCurve3`) em tom natural próximo ao da pele (marrom/terracota suave), sem cápsulas rosadas grossas nem bolinhas desconectadas nos cantos. Na pausa, exiba um sorriso limpo fechado; na fala, revele o subgrupo de boca aberta proporcional ao `setMouthOpen(valor)`.
+4. **Olhos amendoados com pálpebras (evite olhos esbugalhados):** use pálpebra superior modelada contornando o olho e animada na piscada natural.
+5. **Silhueta de corpo limpa (sem "ombreiras esféricas"):** construa o tronco com `LatheGeometry` em perfil atlético natural, mangas curtas cônicas encaixadas no ombro, calças facetadas low-poly e tênis limpos.
+6. **Validação visual obrigatória:** após gerar o modelo `.js`, capture screenshots em `1080×1920` via Puppeteer e inspecione visualmente rosto, linha do cabelo, tom de pele, boca e enquadramento antes de liberar para o usuário.
 
 ---
 
@@ -83,9 +92,8 @@ export function createModel(THREE) {
 
 #### Ordem de Resolução Automática no Motor
 Quando o `roteiro.json` referencia `"modelo": "protagonista"` (ou em `cena.produto.modelo`):
-1. `projects/<projeto>/assets/models/<nome>.js` (módulo procedural criado pela CLI — prioridade máxima).
-2. `projects/<projeto>/assets/models/<nome>.glb` (gancho pronto para Blender ou futuras APIs Image-to-3D).
-3. Fallback procedural estilizado embutido (garante que a cena nunca quebre).
+1. `projects/<projeto>/assets/models/<nome>.js` (módulo procedural criado pela CLI seguindo `createModel(THREE)`).
+2. Fallback procedural estilizado embutido (garante que a cena nunca quebre caso o arquivo ainda não exista).
 
 ---
 

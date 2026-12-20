@@ -302,8 +302,8 @@ export function createModel(THREE) {
       }
 
       const isStart = inicio <= 0.001;
-      const dur = isStart ? 0.001 : 0.45;
-      const ease = isStart ? 'none' : 'power2.inOut';
+      const dur = isStart ? 0.001 : 0.85;
+      const ease = isStart ? 'none' : 'power3.inOut';
 
       if (isStart) {
         applyPoseImmediate(target);

@@ -48,19 +48,27 @@ export class ProceduralFactory {
   _createStudioBackdrop({ accentColor = '#38bdf8' } = {}) {
     const group = new THREE.Group();
 
-    // Piso circular escuro reflexivo de estúdio.
+    // Piso circular escuro de estúdio (baixo envMapIntensity evita aspecto cinza claro lavado).
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(18, 64),
       new THREE.MeshStandardMaterial({
-        color: '#070b14',
-        roughness: 0.34,
-        metalness: 0.55
+        color: '#060a14',
+        roughness: 0.72,
+        metalness: 0.22,
+        envMapIntensity: 0.16
       })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -2.1;
     floor.receiveShadow = true;
     group.add(floor);
+
+    // Grade de estúdio ultra-sutil integrada ao piso escuro para dar referência espacial 3D.
+    const subtleGrid = new THREE.GridHelper(22, 32, '#1e293b', '#111827');
+    subtleGrid.position.y = -2.092;
+    subtleGrid.material.transparent = true;
+    subtleGrid.material.opacity = 0.22;
+    group.add(subtleGrid);
 
     // Arco arquitetônico luminoso ao fundo para profundidade vertical 9:16.
     const archMat = new THREE.MeshStandardMaterial({
@@ -274,13 +282,15 @@ export class ProceduralFactory {
     title = 'CINEAS ENGINE',
     subtitle = '60 FPS • DETERMINÍSTICO',
     metric = '1080×1920',
-    position = [1.45, 2.0, -0.4]
+    position = [1.45, 2.0, -0.4],
+    scale = 1,
+    rotationY = -0.18
   } = {}) {
     const group = new THREE.Group();
     group.position.set(position[0], position[1], position[2]);
 
-    const cardW = 1.95;
-    const cardH = 1.12;
+    const cardW = 1.95 * scale;
+    const cardH = 1.12 * scale;
 
     const canvas = document.createElement('canvas');
     canvas.width = 512;
@@ -289,7 +299,7 @@ export class ProceduralFactory {
 
     const drawCard = (hex) => {
       ctx.clearRect(0, 0, 512, 294);
-      ctx.fillStyle = 'rgba(10, 17, 34, 0.78)';
+      ctx.fillStyle = 'rgba(10, 17, 34, 0.84)';
       ctx.fillRect(0, 0, 512, 294);
 
       ctx.fillStyle = hex;
@@ -297,15 +307,17 @@ export class ProceduralFactory {
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = '700 28px Inter, system-ui, sans-serif';
-      ctx.fillText(title.toUpperCase().slice(0, 22), 50, 54);
+      ctx.fillText(title.toUpperCase().slice(0, 24), 50, 54);
 
       ctx.fillStyle = '#94a3b8';
       ctx.font = '600 18px Inter, system-ui, sans-serif';
-      ctx.fillText(subtitle.slice(0, 32), 50, 82);
+      ctx.fillText(subtitle.slice(0, 34), 50, 82);
 
+      const cleanMetric = String(metric || '').slice(0, 24);
+      const metricSize = cleanMetric.length > 16 ? 32 : cleanMetric.length > 12 ? 38 : 44;
       ctx.fillStyle = hex;
-      ctx.font = '800 44px Inter, system-ui, sans-serif';
-      ctx.fillText(metric.slice(0, 16), 28, 172);
+      ctx.font = `800 ${metricSize}px Inter, system-ui, sans-serif`;
+      ctx.fillText(cleanMetric, 28, 172);
 
       // Barras estilizadas de telemetria.
       for (let b = 0; b < 14; b++) {
@@ -364,9 +376,9 @@ export class ProceduralFactory {
     };
 
     group.userData.updateAtTime = (t) => {
-      group.position.y = basePos.y + Math.sin(t * 2.1 + basePos.x) * 0.12;
-      group.rotation.y = -0.22 + Math.sin(t * 1.15) * 0.1;
-      group.rotation.x = Math.cos(t * 1.4) * 0.04;
+      group.position.y = basePos.y + Math.sin(t * 2.1 + basePos.x) * 0.08;
+      group.rotation.y = rotationY + Math.sin(t * 1.15 + basePos.x) * 0.06;
+      group.rotation.x = Math.cos(t * 1.4) * 0.03;
     };
 
     return group;

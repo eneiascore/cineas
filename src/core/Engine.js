@@ -95,13 +95,21 @@ export class Engine {
     key.shadow.bias = -0.0004;
     this.scene.add(key);
 
-    const rim = new THREE.SpotLight('#38bdf8', 58, 28, Math.PI / 3.4, 0.78, 1.35);
-    rim.position.set(-3.2, 4.8, -4.6);
-    rim.target.position.set(0, 0.8, 0);
+    // Luz principal de recorte traseiro (rim light) separando ombros e cabelo do fundo escuro.
+    const rim = new THREE.SpotLight('#38bdf8', 75, 22, Math.PI / 3.2, 0.72, 1.2);
+    rim.position.set(-1.7, 3.6, -2.5);
+    rim.target.position.set(0, 0.95, 0.85);
     this.scene.add(rim);
     this.scene.add(rim.target);
 
-    const accentFill = new THREE.PointLight('#38bdf8', 24, 18, 1.6);
+    // Segunda luz de recorte traseiro oposta (kicker frio suave no outro ombro e topo do cabelo).
+    const backRim = new THREE.SpotLight('#e2efff', 55, 20, Math.PI / 3.4, 0.75, 1.2);
+    backRim.position.set(1.85, 3.3, -2.35);
+    backRim.target.position.set(0, 0.95, 0.85);
+    this.scene.add(backRim);
+    this.scene.add(backRim.target);
+
+    const accentFill = new THREE.PointLight('#38bdf8', 18, 18, 1.6);
     accentFill.position.set(2.8, 2.2, 3.0);
     this.scene.add(accentFill);
 
@@ -110,6 +118,7 @@ export class Engine {
       hemisphere,
       key,
       rim,
+      backRim,
       accentFill
     };
   }
@@ -173,6 +182,9 @@ export class Engine {
     }
     if (typeof rimIntensity === 'number') {
       this.lights.rim.intensity = rimIntensity;
+      if (this.lights.backRim) {
+        this.lights.backRim.intensity = rimIntensity * 0.72;
+      }
     }
   }
 

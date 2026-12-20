@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 function isAbsoluteUrl(url) {
   return /^(https?:)?\/\//i.test(url) || url.startsWith('/');
@@ -10,11 +8,9 @@ export class AssetLoader {
   constructor(renderer = null, { projectName = 'exemplo-storytelling' } = {}) {
     this.renderer = renderer;
     this.projectName = projectName;
-    this.gltfLoader = new GLTFLoader();
     this.textureLoader = new THREE.TextureLoader();
 
     this.jsModuleCache = new Map();
-    this.gltfCache = new Map();
     this.textureCache = new Map();
     this.audioCache = new Map();
   }
@@ -35,9 +31,8 @@ export class AssetLoader {
 
   /**
    * Resolução unificada de modelos 3D (AI-Native / CLI-First):
-   * 1. Tenta importar módulo procedural `.js` em `projects/<projeto>/assets/models/<nome>.js` (contrato `createModel(THREE)`).
-   * 2. Se não existir, tenta carregar `.glb` em `projects/<projeto>/assets/models/<nome>.glb` (gancho Image-to-3D / Blender).
-   * 3. Se nenhum existir, retorna fallback procedural sem quebrar a cena.
+   * 1. Importa módulo procedural `.js` em `projects/<projeto>/assets/models/<nome>.js` (contrato `createModel(THREE)`).
+   * 2. Se não existir, retorna fallback procedural sem quebrar a cena.
    */
   async loadModel(modelRef, options = {}) {
     if (!modelRef) {
@@ -54,46 +49,22 @@ export class AssetLoader {
     }
 
     const cleanRef = String(modelRef).trim();
-    const isExplicitGLB = /\.(glb|gltf)$/i.test(cleanRef);
     const isExplicitJS = /\.js$/i.test(cleanRef);
-    const baseName = cleanRef.replace(/\.(js|glb|gltf)$/i, '');
+    const baseName = cleanRef.replace(/\.js$/i, '');
 
-    // 1. Tentativa prioritária: módulo procedural Three.js criado pela CLI (`createModel(THREE)`).
-    if (!isExplicitGLB) {
-      const jsUrl = isExplicitJS
-        ? this.getProjectAssetUrl('assets/models', cleanRef)
-        : this.getProjectAssetUrl('assets/models', `${baseName}.js`);
+    // 1. Módulo procedural Three.js criado pela CLI (`createModel(THREE)`).
+    const jsUrl = isExplicitJS
+      ? this.getProjectAssetUrl('assets/models', cleanRef)
+      : this.getProjectAssetUrl('assets/models', `${baseName}.js`);
 
-      const jsResult = await this._tryLoadProceduralJsModule(jsUrl);
-      if (jsResult) {
-        return jsResult;
-      }
+    const jsResult = await this._tryLoadProceduralJsModule(jsUrl);
+    if (jsResult) {
+      return jsResult;
     }
 
-    // 2. Segunda tentativa: arquivo `.glb`/`.gltf` (gancho pronto para futuras APIs Image-to-3D).
-    if (!isExplicitJS) {
-      const glbUrl = isExplicitGLB
-        ? this.getProjectAssetUrl('assets/models', cleanRef)
-        : this.getProjectAssetUrl('assets/models', `${baseName}.glb`);
-
-      const glbLoaded = await this.loadGLB(glbUrl, options);
-      if (!glbLoaded.isFallback) {
-        return {
-          type: 'glb',
-          group: glbLoaded.scene,
-          scene: glbLoaded.scene,
-          rawRoot: glbLoaded.rawRoot,
-          controls: null,
-          animations: glbLoaded.animations,
-          isFallback: false,
-          source: glbUrl
-        };
-      }
-    }
-
-    // 3. Fallback inteligente sem quebrar a cena.
+    // 2. Fallback inteligente sem quebrar a cena.
     console.info(
-      `[AssetLoader] Modelo "${cleanRef}" não encontrado em projects/${this.projectName}/assets/models/ (.js ou .glb). Usando fallback procedural.`
+      `[AssetLoader] Modelo "${cleanRef}" não encontrado em projects/${this.projectName}/assets/models/. Usando fallback procedural.`
     );
     const fallbackGroup = this._createFallbackModel(options.accentColor || '#38bdf8');
     return {
@@ -150,106 +121,6 @@ export class AssetLoader {
     } catch (error) {
       console.warn(`[AssetLoader] Falha ao importar módulo procedural "${jsUrl}":`, error?.message || error);
       return null;
-    }
-  }
-
-  /**
-   * Carrega modelo .glb/.gltf com cache e clonagem segura para SkinnedMesh/Rig.
-   */
-  async loadGLB(url, options = {}) {
-    const {
-      targetSize = 2.4,
-      centerY = true,
-      castShadow = true,
-      receiveShadow = true,
-      envMapIntensity = 1.25,
-      preserveRaw = false
-    } = options;
-
-    if (!url) {
-      return {
-        scene: this._createFallbackModel('#38bdf8'),
-        animations: [],
-        isFallback: true
-      };
-    }
-
-    const resolvedUrl = this.getProjectAssetUrl('assets/models', url);
-
-    try {
-      let gltf;
-      if (this.gltfCache.has(resolvedUrl)) {
-        gltf = await this.gltfCache.get(resolvedUrl);
-      } else {
-        const probe = await fetch(resolvedUrl, { method: 'HEAD' });
-        if (!probe.ok) {
-          return {
-            scene: this._createFallbackModel('#a855f7'),
-            animations: [],
-            isFallback: true
-          };
-        }
-        const promise = this.gltfLoader.loadAsync(resolvedUrl);
-        this.gltfCache.set(resolvedUrl, promise);
-        gltf = await promise;
-      }
-
-      const cloned = SkeletonUtils.clone(gltf.scene);
-      const wrapper = new THREE.Group();
-      wrapper.name = `glb:${resolvedUrl}`;
-
-      cloned.traverse((child) => {
-        if (child.isMesh) {
-          child.castShadow = castShadow;
-          child.receiveShadow = receiveShadow;
-          if (child.material) {
-            child.material = Array.isArray(child.material)
-              ? child.material.map((m) => m.clone())
-              : child.material.clone();
-            const mats = Array.isArray(child.material) ? child.material : [child.material];
-            for (const mat of mats) {
-              if ('envMapIntensity' in mat) {
-                mat.envMapIntensity = envMapIntensity;
-              }
-            }
-          }
-        }
-      });
-
-      if (!preserveRaw) {
-        const box = new THREE.Box3().setFromObject(cloned);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
-
-        const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        const scale = targetSize / maxDim;
-        cloned.scale.setScalar(scale);
-
-        cloned.position.x = -center.x * scale;
-        cloned.position.z = -center.z * scale;
-        cloned.position.y = centerY ? -center.y * scale : -box.min.y * scale;
-      }
-
-      wrapper.add(cloned);
-
-      return {
-        scene: wrapper,
-        rawRoot: cloned,
-        animations: gltf.animations || [],
-        isFallback: false
-      };
-    } catch (error) {
-      console.warn(
-        `[AssetLoader] Modelo GLB indisponível ("${resolvedUrl}"). Usando fallback procedural.`,
-        error?.message || error
-      );
-      return {
-        scene: this._createFallbackModel('#a855f7'),
-        animations: [],
-        isFallback: true
-      };
     }
   }
 

@@ -2,13 +2,14 @@
   "meta": {
     "titulo": "Cineas 3D — Arquitetura Storytelling Modular",
     "fps": 60,
-    "duracao": 45.16,
+    "duracao": 36.7,
     "narracao": {
       "provider": "gemini-tts",
       "textModel": "gemini-3.5-flash-lite",
       "ttsModel": "gemini-3.8-flash-tts",
       "voiceName": "Orus",
-      "estiloBase": "voz masculina firme, precisa e robótica com leve cadência sintética de IA, natural e envolvente",
+      "estiloBase": "Voz masculina humana natural, firme, precisa, carismática e envolvente no estilo de um apresentador de tecnologia de alto nível",
+      "ancoraRitmo": "Velocidade conversacional constante, proximidade íntima de microfone de estúdio, projeção vocal coesa e dicção impecável",
       "vozesUtilizadas": [
         "Orus"
       ],
@@ -141,7 +142,7 @@
     {
       "id": "cena-03-virada",
       "inicio": 18.55,
-      "fim": 34.33,
+      "fim": 28.44,
       "beat": "virada",
       "modulo": "showcase",
       "take": "macroSweep",
@@ -173,8 +174,8 @@
     },
     {
       "id": "cena-04-resolucao",
-      "inicio": 34.33,
-      "fim": 45.16,
+      "inicio": 28.44,
+      "fim": 36.7,
       "beat": "resolucao",
       "modulo": "showcase",
       "take": "orbitSlow",

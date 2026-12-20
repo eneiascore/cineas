@@ -9,8 +9,13 @@ function lerp(a, b, t) {
 }
 
 function smoothstep(edge0, edge1, x) {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function smootherstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
 const FALLBACK_POSES = {
@@ -80,8 +85,7 @@ const FALLBACK_POSES = {
  * Controlador determinístico de personagem 3D (AI-Native / CLI-First).
  * Ordem de resolução de modelo:
  * 1. Módulo procedural `.js` em `projects/<projeto>/assets/models/<nome>.js` (contrato `createModel(THREE)`).
- * 2. Arquivo `.glb` com `AnimationMixer` sincronizado via `setTime()` e morph targets.
- * 3. Fallback automático para avatar 3D minimalista estilizado articulado.
+ * 2. Fallback automático para avatar 3D minimalista estilizado articulado.
  */
 export class CharacterRig {
   constructor({ assetLoader, timeline, audioSync = null }) {
@@ -109,7 +113,6 @@ export class CharacterRig {
 
     if (modelRef) {
       const loaded = await this.assetLoader.loadModel(modelRef, {
-        targetSize: 2.8,
         centerY: false,
         accentColor
       });
@@ -123,16 +126,6 @@ export class CharacterRig {
         this.customControls?.setAccentColor?.(accentColor);
         return this.root;
       }
-
-      if (loaded.type === 'glb' && !loaded.isFallback) {
-        this.isFallback = false;
-        this.modelType = 'glb';
-        this.modelSource = loaded.source;
-        this.root.add(loaded.scene);
-        this._setupGLBAnimations(loaded);
-        this._collectMorphTargets(loaded.scene);
-        return this.root;
-      }
     }
 
     this.isFallback = true;
@@ -140,34 +133,6 @@ export class CharacterRig {
     this.modelSource = null;
     this._buildStylizedAvatar(accentColor);
     return this.root;
-  }
-
-  _setupGLBAnimations(loaded) {
-    if (!loaded.animations || loaded.animations.length === 0) return;
-    this.mixer = new THREE.AnimationMixer(loaded.rawRoot || loaded.scene);
-    const clip = loaded.animations[0];
-    const action = this.mixer.clipAction(clip);
-    action.play();
-
-    // Sincronização 100% determinística via mixer.setTime() na Timeline mestre.
-    this.unregisterMixer = this.timeline.registerMixer(this.mixer, {
-      startTime: 0,
-      clipDuration: clip.duration,
-      loop: true
-    });
-  }
-
-  _collectMorphTargets(rootObj) {
-    const mouthKeys = ['jawopen', 'mouthopen', 'viseme_aa', 'boca', 'mouth_open'];
-    rootObj.traverse((child) => {
-      if (child.isMesh && child.morphTargetDictionary && child.morphTargetInfluences) {
-        for (const [name, idx] of Object.entries(child.morphTargetDictionary)) {
-          if (mouthKeys.some((k) => name.toLowerCase().includes(k))) {
-            this.morphTargets.push({ mesh: child, index: idx });
-          }
-        }
-      }
-    });
   }
 
   _buildStylizedAvatar(accentColor) {
@@ -330,7 +295,7 @@ export class CharacterRig {
 
     const curr = this.cues[activeIdx];
     const prev = activeIdx > 0 ? this.cues[activeIdx - 1] : curr;
-    const blend = activeIdx === 0 ? 1 : smoothstep(curr.start, curr.start + 0.42, time);
+    const blend = activeIdx === 0 ? 1 : smootherstep(curr.start, curr.start + 0.9, time);
 
     const posX = lerp(prev.position[0], curr.position[0], blend);
     const posY = lerp(prev.position[1], curr.position[1], blend);
@@ -364,12 +329,7 @@ export class CharacterRig {
       this.customControls.updateAtTime?.(time);
     }
 
-    // 2. Morph targets de modelos `.glb`.
-    for (const mt of this.morphTargets) {
-      mt.mesh.morphTargetInfluences[mt.index] = mouthOpen;
-    }
-
-    // 3. Fallback procedural estilizado embutido.
+    // 2. Fallback procedural estilizado embutido.
     if (this.parts) {
       const pPrev = FALLBACK_POSES[prev.pose] || FALLBACK_POSES.idle;
       const pCurr = FALLBACK_POSES[curr.pose] || FALLBACK_POSES.idle;

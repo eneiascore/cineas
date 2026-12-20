@@ -4,9 +4,25 @@ function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
 
-function smoothstep(edge0, edge1, x) {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
+function smootherstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function collectFadeableMaterials(root) {
+  const items = [];
+  root.traverse((obj) => {
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const mat of mats) {
+      if (mat && mat.transparent && typeof mat.opacity === 'number') {
+        if (mat.userData._baseOpacity === undefined) {
+          mat.userData._baseOpacity = mat.opacity;
+        }
+        items.push(mat);
+      }
+    }
+  });
+  return items;
 }
 
 /**
@@ -30,18 +46,18 @@ export class ShowcaseModule {
     const stageX = 0.55;
     const stageZ = -0.15;
 
-    // Luz dedicada de destaque de produto (ativa somente quando esta cena de showcase está visível).
     const focusSpot = new THREE.SpotLight(accentColor, 46, 18, Math.PI / 5, 0.65, 1.3);
     focusSpot.position.set(stageX + 1.8, 5.2, 3.6);
     focusSpot.target.position.set(stageX, 0.35, stageZ);
     group.add(focusSpot);
     group.add(focusSpot.target);
 
-    // Base giratória (turntable) para o herói do showcase.
     const heroAnchor = new THREE.Group();
     heroAnchor.position.set(stageX, 0.3, stageZ);
     group.add(heroAnchor);
 
+    let pedestalNode = null;
+    let specCardNode = null;
     let hasHeroFromElements = false;
 
     for (const nome of elementos) {
@@ -59,6 +75,7 @@ export class ShowcaseModule {
           accentColor,
           position: [stageX, -1.92, stageZ]
         });
+        pedestalNode = pedestal;
         group.add(pedestal);
         dynamicChildren.push(pedestal);
       } else if (nome === 'card_glass') {
@@ -69,6 +86,7 @@ export class ShowcaseModule {
           metric: cena.card?.metrica || '4K PBR',
           position: [0.65, 1.72, -0.75]
         });
+        specCardNode = specCard;
         group.add(specCard);
         dynamicChildren.push(specCard);
       } else {
@@ -78,7 +96,6 @@ export class ShowcaseModule {
       }
     }
 
-    // Suporte nativo a produto externo (módulo .js da CLI, .glb ou foto .png 2.5D) com fallback inteligente.
     if (cena.produto) {
       let productObj;
       let productControls = null;
@@ -121,6 +138,7 @@ export class ShowcaseModule {
       dynamicChildren.push(fallbackHero);
     }
 
+    const fadeableMats = collectFadeableMaterials(group);
     const isFirst = sceneIndex === 0;
     const isLast = sceneIndex === totalScenes - 1;
 
@@ -132,21 +150,47 @@ export class ShowcaseModule {
           child.userData.setAccentColor?.(color);
         }
       },
-      syncAtTime(globalTime, localTime, duration) {
+      syncAtTime(globalTime, localTime, duration, transition = null) {
         for (const child of dynamicChildren) {
           child.userData.updateAtTime?.(globalTime, localTime, duration);
         }
 
-        const enter = isFirst
-          ? 0.92 + 0.08 * smoothstep(0, 0.35, localTime)
-          : smoothstep(0.02, 0.42, localTime);
-        const exit = isLast
-          ? 1
-          : 1 - smoothstep(duration - 0.3, duration, localTime);
+        const vis =
+          typeof transition === 'object' && transition !== null
+            ? transition.visibility
+            : 1;
+        const enter =
+          typeof transition === 'object' && transition !== null
+            ? transition.enter
+            : isFirst
+              ? 1
+              : smootherstep(0, 0.72, localTime);
+        const exit =
+          typeof transition === 'object' && transition !== null
+            ? transition.exit
+            : isLast
+              ? 1
+              : 1 - smootherstep(duration - 0.45, duration, localTime);
 
-        heroAnchor.scale.setScalar(Math.max(0.001, enter * exit));
+        // Intensidade do spotlight e transparências acompanham o crossfade suavemente.
+        focusSpot.intensity = 46 * vis;
+        for (const mat of fadeableMats) {
+          mat.opacity = mat.userData._baseOpacity * vis;
+        }
+
+        const heroFactor = clamp(enter * exit, 0, 1);
+        heroAnchor.scale.setScalar(Math.max(0.001, (0.7 + 0.3 * heroFactor) * Math.min(1, heroFactor * 1.45)));
         heroAnchor.rotation.y = localTime * 0.72;
-        heroAnchor.position.y = 0.28 + Math.sin(globalTime * 2.0) * 0.1;
+        heroAnchor.position.y = 0.28 + Math.sin(globalTime * 2.0) * 0.1 - (1 - heroFactor) * 0.35;
+
+        if (pedestalNode) {
+          pedestalNode.position.y = -1.92 - (1 - heroFactor) * 0.45;
+        }
+        if (specCardNode) {
+          const cardFactor = clamp(smootherstep(0.1, 0.75, localTime) * exit, 0, 1);
+          specCardNode.scale.setScalar(Math.max(0.001, (0.75 + 0.25 * cardFactor) * Math.min(1, cardFactor * 1.4)));
+          specCardNode.position.y += (1 - cardFactor) * -0.25;
+        }
       }
     };
   }

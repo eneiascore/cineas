@@ -6,3 +6,11 @@ dist/
 *.log
 *.webm
 *.mp4
+
+# Ignora projetos locais/pessoais, mantendo apenas o exemplo-storytelling
+projects/*
+!projects/exemplo-storytelling/
+
+# Garante que nada de output seja versionado (mantendo apenas .gitkeep)
+projects/*/output/*
+!projects/*/output/.gitkeep

@@ -11,8 +11,13 @@ function lerp(a, b, t) {
 }
 
 function smoothstep(edge0, edge1, x) {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function smootherstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
 const BEAT_LABELS = {
@@ -80,6 +85,7 @@ export class StorytellingModule {
     this.roteiro = null;
     this.sceneEntries = [];
     this.characterRig = null;
+    this.environmentHandle = null;
     this.captionRenderKey = '';
 
     this._bgColor = new THREE.Color();
@@ -121,7 +127,29 @@ export class StorytellingModule {
     });
     this.engine.scene.add(this.characterRig.root);
 
-    // 2. Configura cues do personagem, takes do Director e delega cada cena à especialização.
+    // 2b. Carrega cenário 3D persistente opcional do projeto (`contextoNarrativo.cenario.modelo`).
+    const envCfg = roteiro.contextoNarrativo?.cenario || null;
+    if (envCfg?.modelo) {
+      const envLoaded = await this.assetLoader.loadModel(envCfg.modelo, {
+        accentColor: firstPalette.corDestaque
+      });
+      if (envLoaded && !envLoaded.isFallback && envLoaded.group) {
+        this.environmentHandle = {
+          group: envLoaded.group,
+          controls: envLoaded.controls || null
+        };
+        if (Array.isArray(envCfg.posicao)) {
+          envLoaded.group.position.set(envCfg.posicao[0], envCfg.posicao[1], envCfg.posicao[2]);
+        }
+        if (typeof envCfg.escala === 'number') {
+          envLoaded.group.scale.setScalar(envCfg.escala);
+        }
+        this.engine.scene.add(envLoaded.group);
+        this.environmentHandle.controls?.setAccentColor?.(firstPalette.corDestaque);
+      }
+    }
+
+    // 3. Configura cues do personagem, takes do Director e delega cada cena à especialização.
     const characterCues = [];
     this.director.clearShots();
 
@@ -139,6 +167,8 @@ export class StorytellingModule {
         totalScenes: cenas.length
       });
 
+      // Micro-offset vertical de 3mm por cena evita Z-fighting entre pisos durante o crossfade.
+      handle.group.position.y = i * 0.003;
       handle.group.visible = i === 0;
       this.engine.scene.add(handle.group);
 
@@ -174,9 +204,9 @@ export class StorytellingModule {
         start: cena.inicio,
         end: cena.fim,
         anchor: cena.camera?.lookAt || (isShowcase ? [0.05, 0.12, 0] : [0, 0.16, 0]),
-        distance: isShowcase ? 6.8 : 7.0,
-        elevation: isShowcase ? 0.96 : 1.08,
-        fov: isShowcase ? 41 : 42,
+        distance: cena.camera?.distance ?? (isShowcase ? 6.8 : 7.0),
+        elevation: cena.camera?.elevation ?? (isShowcase ? 0.96 : 1.08),
+        fov: cena.camera?.fov ?? (isShowcase ? 41 : 42),
         params: cena.takeParams || {}
       });
     }
@@ -244,7 +274,11 @@ export class StorytellingModule {
     this.audioSync?.syncPlayback(time, isPlaying);
 
     const prev = active.index > 0 ? this.sceneEntries[active.index - 1] : active;
-    const blend = active.index === 0 ? 1 : smoothstep(active.cena.inicio, active.cena.inicio + 0.65, time);
+    // Transição atmosférica contínua e longa (1.15s) para fundir cores, luzes e fog organicamente.
+    const blend =
+      active.index === 0
+        ? 1
+        : smootherstep(active.cena.inicio - 0.15, active.cena.inicio + 1.0, time);
 
     // 1. Evolução contínua de fundo, luzes (ambient, key, rim) e fog entre beats.
     this._tmpColorA.set(prev.palette.corFundo);
@@ -280,17 +314,48 @@ export class StorytellingModule {
       this.characterRig.syncAtTime(time);
     }
 
-    // 3. Visibilidade e atualização determinística dos módulos especialistas por cena.
-    for (let i = 0; i < this.sceneEntries.length; i++) {
+    // 2b. Sincronização determinística do cenário 3D persistente (se definido no roteiro).
+    if (this.environmentHandle?.controls) {
+      const envDur = Math.max(0.001, active.cena.fim - active.cena.inicio);
+      const envLocalTime = clamp(time - active.cena.inicio, 0, envDur);
+      this.environmentHandle.controls.setAccentColor?.(this._accentColor);
+      this.environmentHandle.controls.updateAtTime?.(time, {
+        sceneIndex: active.index,
+        sceneId: active.cena.id,
+        beat: active.cena.beat,
+        localTime: envLocalTime,
+        duration: envDur,
+        progress: clamp(envLocalTime / envDur, 0, 1),
+        cenas: this.roteiro?.cenas || []
+      });
+    }
+
+    // 3. Handoff limpo de objetos (sem duplicação entre cenas), mantendo câmera, luzes e robô em cross-blend contínuo.
+    const total = this.sceneEntries.length;
+    for (let i = 0; i < total; i++) {
       const entry = this.sceneEntries[i];
       const isVisible = entry === active;
       entry.handle.group.visible = isVisible;
 
       if (isVisible) {
-        const dur = Math.max(0.001, entry.cena.fim - entry.cena.inicio);
-        const localTime = clamp(time - entry.cena.inicio, 0, dur);
+        const isFirst = i === 0;
+        const isLast = i === total - 1;
+        const start = entry.cena.inicio;
+        const end = entry.cena.fim;
+        const dur = Math.max(0.001, end - start);
+        const localTime = clamp(time - start, 0, dur);
+
+        const enter = isFirst ? 1 : smootherstep(0, 0.62, localTime);
+        const exit = isLast ? 1 : 1 - smootherstep(dur - 0.42, dur, localTime);
+        const visibility = clamp(enter * exit, 0, 1);
+
         entry.handle.setAccentColor?.(this._accentColor);
-        entry.handle.syncAtTime?.(time, localTime, dur, localTime / dur);
+        entry.handle.syncAtTime?.(time, localTime, dur, {
+          progress: clamp(localTime / dur, 0, 1),
+          enter,
+          exit,
+          visibility
+        });
       }
     }
 
@@ -325,10 +390,13 @@ export class StorytellingModule {
     const { cena, index } = active;
     const segDur = Math.max(0.001, cena.fim - cena.inicio);
     const localT = clamp(time - cena.inicio, 0, segDur);
-    const fadeIn = index === 0 ? 1 : clamp(localT / 0.24, 0, 1);
-    const fadeOut = index === this.sceneEntries.length - 1 ? 1 : clamp((segDur - localT) / 0.2, 0, 1);
+    const fadeIn = index === 0 ? 1 : smootherstep(0, 0.42, localT);
+    const fadeOut =
+      index === this.sceneEntries.length - 1
+        ? 1
+        : 1 - smootherstep(segDur - 0.36, segDur, localT);
     const alpha = Math.min(fadeIn, fadeOut);
-    const slideY = (1 - fadeIn) * 24;
+    const slideY = (1 - fadeIn) * 16 - (1 - fadeOut) * 10;
     const sceneProgress = clamp(localT / segDur, 0, 1);
     const accentHex = `#${this._accentColor.getHexString()}`;
 

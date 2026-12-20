@@ -69,7 +69,8 @@ function parseCliArgs(argv) {
     ttsModel: null,
     textModel: null,
     pause: null,
-    skipDirection: false
+    skipDirection: false,
+    onlyScenes: null
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -78,6 +79,21 @@ function parseCliArgs(argv) {
       args.project = token.slice('--project='.length).trim();
     } else if (token === '--project' && argv[i + 1]) {
       args.project = argv[++i].trim();
+    } else if (token.startsWith('--only=')) {
+      args.onlyScenes = new Set(
+        token
+          .slice('--only='.length)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
+    } else if (token === '--only' && argv[i + 1]) {
+      args.onlyScenes = new Set(
+        argv[++i]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
     } else if (token.startsWith('--voice-hint=')) {
       args.voiceHint = token.slice('--voice-hint='.length).trim();
     } else if (token === '--voice-hint' && argv[i + 1]) {
@@ -332,15 +348,16 @@ async function runPhaseADirection(ai, roteiro, { textModel, voiceHint }) {
  */
 async function runPhaseBGenerateAudio(
   ai,
-  { roteiro, audioDir, ttsModel, forcedVoice, fallbackVoice, pauseSeconds }
+  { roteiro, audioDir, ttsModel, forcedVoice, fallbackVoice, pauseSeconds, onlyScenes = null }
 ) {
   const casting = roteiro.contextoNarrativo?.castingVoz || {};
   const globalVoice = forcedVoice || (isValidVoice(casting.voiceName) ? casting.voiceName : fallbackVoice);
   const estiloBase = casting.estiloBase || '';
   const ancoraRitmo = casting.ancoraRitmo || '';
 
+  const filterNote = onlyScenes ? ` | somente: ${Array.from(onlyScenes).join(', ')}` : '';
   console.log(
-    `\n🎙️  [Fase B] Gerando áudios via Gemini TTS (modelo: ${ttsModel} | voz base: ${globalVoice})...`
+    `\n🎙️  [Fase B] Gerando áudios via Gemini TTS (modelo: ${ttsModel} | voz base: ${globalVoice}${filterNote})...`
   );
 
   fs.mkdirSync(audioDir, { recursive: true });
@@ -352,6 +369,29 @@ async function runPhaseBGenerateAudio(
     const cena = roteiro.cenas[i];
     const isLast = i === roteiro.cenas.length - 1;
     const spokenText = (cena.falaTTS || cena.fala || '').trim();
+    const filename = `${cena.id}.wav`;
+    const fullWavPath = path.join(audioDir, filename);
+
+    // Se `--only` estiver ativo e a cena não for alvo, preserva o WAV existente e ressincroniza o tempo.
+    if (onlyScenes && !onlyScenes.has(cena.id)) {
+      if (fs.existsSync(fullWavPath)) {
+        const existingBuf = fs.readFileSync(fullWavPath);
+        const existingDur = getWavDurationSeconds(existingBuf);
+        const sceneStart = Number(cursor.toFixed(3));
+        const tailGap = isLast ? Math.max(0.25, pauseSeconds) : pauseSeconds;
+        const sceneEnd = Number((sceneStart + DEFAULT_LEAD_IN + existingDur + tailGap).toFixed(3));
+        cena.inicio = sceneStart;
+        cena.fim = sceneEnd;
+        cena.audio = `assets/audio/${filename}`;
+        cena.audioDelay = DEFAULT_LEAD_IN;
+        cursor = sceneEnd;
+        usedVoices.add(cena.direcaoVoz?.voiceName || globalVoice);
+        console.log(
+          `   ⏭️  ${filename.padEnd(26)} | ${existingDur.toFixed(2)}s WAV mantido -> cena [${sceneStart.toFixed(2)}s - ${sceneEnd.toFixed(2)}s]`
+        );
+        continue;
+      }
+    }
 
     if (!spokenText) {
       const fallbackDur = Math.max(1.5, Number(cena.fim || 2.5) - Number(cena.inicio || 0));
@@ -429,8 +469,6 @@ async function runPhaseBGenerateAudio(
       ? rawBytes
       : pcm16MonoToWavBuffer(rawBytes, sampleRate, 1, 16);
 
-    const filename = `${cena.id}.wav`;
-    const fullWavPath = path.join(audioDir, filename);
     fs.writeFileSync(fullWavPath, wavBuffer);
 
     const legacyMp3Path = path.join(audioDir, `${cena.id}.mp3`);
@@ -545,7 +583,8 @@ async function main() {
     ttsModel,
     forcedVoice: cli.voice,
     fallbackVoice,
-    pauseSeconds
+    pauseSeconds,
+    onlyScenes: cli.onlyScenes
   });
 
   fs.writeFileSync(roteiroPath, `${JSON.stringify(roteiro, null, 2)}\n`, 'utf-8');
