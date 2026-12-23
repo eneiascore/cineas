@@ -4,6 +4,16 @@ Este documento define o fluxo exato que agentes de linha de comando (**Antigravi
 
 ---
 
+## Contexto Evolutivo Obrigatório (Antes de Criar Qualquer Projeto)
+Antes de planejar, escrever roteiro ou gerar código para um novo vídeo, consulte apenas os arquivos enxutos de referência — **sem vasculhar projetos antigos inteiros**:
+1. [playbooks/README.md](playbooks/README.md) (mapa rápido de leitura sob demanda)
+2. [playbooks/formulas-aprovadas.json](playbooks/formulas-aprovadas.json) (estrutura de 4 cenas, beats de câmera/FX, SFX e gestos aprovados)
+3. [src/models/index.js](src/models/index.js) (catálogo de modelos 3D reutilizáveis antes de modelar do zero)
+
+> **Economia de Contexto:** sempre ignore pastas e artefatos pesados de mídia/saída (`output/`, `out/`, `outbox/`, `renders/`, arquivos `.mp4` e `.wav`) ao buscar ou ler contexto no repositório.
+
+---
+
 ## Visão Geral do Fluxo (6 Passos Obrigatórios)
 
 ### Passo 1 — Criar o Projeto Isolado
@@ -136,11 +146,35 @@ Conecte os modelos criados às cenas, `beats` narrativos, módulos e `takes`:
 ```
 
 #### Vocabulário Suportado pelo Núcleo
-- **Beats:** `gancho`, `conflito`, `virada`, `resolucao`
+- **Beats narrativos (`beat`):** `gancho`, `conflito`, `virada`, `resolucao`
 - **Módulos (`modulo`):** `motion` (motion graphics / cards / grids) | `showcase` (produto no pedestal — suporta `"produto": { "tipo": "model", "modelo": "nome-asset" }` ou `{ "tipo": "photo", "imagem": "foto.png" }`)
 - **Takes (`take`):** `dollyIn`, `orbitSlow`, `whipPan`, `macroSweep`, `handheld`
 - **Elementos (`ProceduralFactory`):** `cenario_estudio`, `grid_neon`, `pedestal`, `particulas_atmosfera`, `card_glass`, `esfera_energia`
 - **Poses padrão (`personagem.pose`):** `idle`, `apresentacao`, `tensao`, `revelacao`, `celebracao`
+- **Cenário 3D persistente (`contextoNarrativo.cenario.modelo`):** carrega um módulo `.js` contínuo em `projects/<projeto>/assets/models/` que recebe `(time, { sceneIndex, beat, localTime, cenas, beatState })`.
+
+#### Padrão Oficial de Roteiro e Template de Referência (`projects/pausa-no-tempo/`)
+Use **`projects/pausa-no-tempo/`** como **modelo oficial de referência** (*template*) para todos os próximos vídeos do `cineas`:
+- **Estrutura de referência:** [projects/pausa-no-tempo/roteiro.json](projects/pausa-no-tempo/roteiro.json) (4 cenas com `ambience` opcional, `beats` declarativos, `screenWash` após o gancho, direção de câmera e evolução de luz) + cenário 3D isolado em `assets/models/` consumindo `beatState` sem acoplar lógica específica ao motor global.
+- **Arco padrão das 4 cenas:**
+  1. **Cena 1 (Gancho + Quebra):** frase inicial curta e direta, seguida imediatamente de um **beat de quebra rápida** (`sfx` de impacto + `screenWash` + troca de estado/ângulo).
+  2. **Cena 2 (Desenvolvimento):** ritmo mais ágil com `snapAngle` (`whoosh.wav`) e `pop.wav` + `highlight` sutis nos destaques.
+  3. **Cena 3 (Virada / Realidade):** aproximação de câmera (close-up) + mudança sutil de luz (`lightShift`) + SFX de tensão/atenção (`clock_tick.wav` / `microShake`).
+  4. **Cena 4 (Fechamento / CTA):** abertura de plano (dolly-out) + retorno ao normal (`unfreeze` se aplicável) + `whoosh.wav` suave.
+
+#### Sistema Declarativo de `ambience` e `beats` (SFX + Câmera + FX)
+Cada cena aceita opcionalmente `ambience` e um array `beats` (100% determinísticos no `npm run dev` e no `render-pro.js`):
+- **Resolução de SFX/Ambiência:** busca primeiro em `projects/<projeto>/assets/sfx/<arquivo>` e faz fallback para a biblioteca global `assets/sfx/<arquivo>` (placeholders sintéticos gerados automaticamente por `node scripts/generate-sfx.js`: `snap.wav`, `whoosh.wav`, `clock_tick.wav`, `pop.wav`, `rain_loop.wav`).
+- **`ambience` (áudio contínuo em loop — usar apenas quando coerente com a narrativa):** `{ "file": "rain_loop.wav", "gain": 0.18, "fadeIn": 0.4, "fadeOutAt": 3.4, "fadeOutDuration": 0.25 }`.
+- **`beats[]` (eventos pontuais relativos ao início da cena em `at` segundos):**
+  - `sfx`: `{ "file": "snap.wav", "gain": 0.45 }` — disparado uma única vez por passagem no preview e mixado via `adelay` + `volume` no FFmpeg.
+  - `camera.action`: `punchIn` (zoom rápido com ease-out), `snapAngle` (corte seco para outro ângulo/offset) ou `microShake` (tremor curto).
+  - `fx` (objeto ou array de ações): `screenWash` (cobertura breve de 100% da viewport em `duration` ~`0.25s–0.35s`: sobe rápido em ~`0.08s` até `maxOpacity` 85–95% e desce com ease-out suave em ~`0.22s`), `lightShift` (`lightTint` + `rimBoost`), `flash` (pulso curto de brilho), `freeze` / `unfreeze` (trava/retoma partículas e objetos no `beatState`) e `highlight` (pulso de destaque visual).
+
+#### Regra Permanente de Quadro Limpo: Debug Técnico vs. Conteúdo Editorial
+Separe rigorosamente o que pertence à interface de desenvolvimento do que pertence ao quadro do vídeo (`1080×1920`, tanto no preview `npm run dev` quanto no `npm run render`):
+- **PROIBIDO NO QUADRO (Overlays de Debug Técnico):** nunca desenhe sobre o canvas ou no export qualquer HUD, pill, badge ou metadado interno do motor — como `BEAT • MÓDULO • TAKE` (ex.: *"RESOLUÇÃO • MOTION • DOLLYIN"*), ID técnico da cena, resolução, FPS, timecode, barra de progresso da cena ou status de render. Todo metadado útil para edição deve viver **exclusivamente fora do palco do vídeo** (barra superior, rodapé de timeline ou painel lateral do editor em `Hud.js`), sendo completamente ausente em `?mode=render`.
+- **PERMITIDO E PROTEGIDO (Elementos Informativos / Narrativos da Cena):** preserve sempre todos os elementos editoriais e didáticos que fazem parte da história do vídeo — como callouts/etiquetas 3D explicando peças de um objeto (ex.: `ÍMÃ FIXO`, `BOBINA DE COBRE`, `MEMBRANA` em `src/models/fone-driver.js`), legendas dinâmicas da fala, títulos, cards editoriais (`card_glass`) e efeitos cinematográficos (`screenWash`, `flash`, vinheta).
 
 ---
 

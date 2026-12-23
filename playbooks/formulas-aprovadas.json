@@ -1,0 +1,77 @@
+{
+  "versao": "1.0",
+  "referencia": ["como-funciona-fone", "como-funciona-fone-gestos"],
+  "estruturaCenas": [
+    {
+      "ordem": 1,
+      "beat": "gancho",
+      "papel": "Gancho + Assinatura + Quebra",
+      "objetivo": "Apresentar o objeto/curiosidade, cortar para o avatar na assinatura ('Deixa que eu te explico.') e quebrar para a vista interna/explodida."
+    },
+    {
+      "ordem": 2,
+      "beat": "conflito",
+      "papel": "Desenvolvimento / Mecanismo",
+      "objetivo": "Mostrar as peças principais em vista explodida com destaque visual (highlight + pop.wav) conforme são citadas."
+    },
+    {
+      "ordem": 3,
+      "beat": "virada",
+      "papel": "Virada / Realidade",
+      "objetivo": "Aproximar a câmera, aplicar clima dramático (lightShift) e demonstrar o efeito físico/mecanismo em ação."
+    },
+    {
+      "ordem": 4,
+      "beat": "resolucao",
+      "papel": "Fechamento / CTA",
+      "objetivo": "Recompor o objeto em espelho com a Cena 1, abrir para o avatar e encerrar com CTA curto para @cineas.explica."
+    }
+  ],
+  "cameraBeats": {
+    "snapAngle": {
+      "uso": "Corte seco para presets nomeados em contextoNarrativo.cameraPresets",
+      "targetsExemplo": ["avatar-plano-medio", "driver-explodido", "avatar-plano-aberto"]
+    },
+    "punchIn": {
+      "uso": "Ênfase rápida em viradas ou impactos",
+      "intensity": [0.06, 0.08],
+      "duration": [0.22, 0.3]
+    },
+    "microShake": {
+      "uso": "Vibração curta em momentos de impacto/tensão",
+      "intensity": 0.015,
+      "duration": 0.18
+    }
+  },
+  "fxBeats": {
+    "screenWash": {
+      "color": "#e0f2fe",
+      "duration": 0.28,
+      "then": "switchSceneState"
+    },
+    "highlight": {
+      "uso": "Pulso luminoso + escala em peça nomeada do modelo 3D",
+      "targetsExemplo": ["bobina-cobre", "ima-fixo"]
+    },
+    "lightShift": {
+      "viradaColor": "#38bdf8",
+      "resetColor": "#ffffff",
+      "duration": [0.4, 0.5]
+    }
+  },
+  "sfx": {
+    "diretorioGlobal": "assets/sfx/",
+    "padroes": {
+      "whoosh.wav": { "gain": [0.18, 0.28], "uso": "Cortes de câmera (snapAngle) e transições" },
+      "snap.wav": { "gain": 0.45, "uso": "Impacto principal na quebra pós-assinatura" },
+      "pop.wav": { "gain": 0.22, "uso": "Destaque pontual de peças (highlight)" },
+      "clock_tick.wav": { "gain": 0.18, "uso": "Tensão ou marcação rítmica na virada" }
+    }
+  },
+  "gestosAvatar": {
+    "neutro": "Braços relaxados, postura equilibrada e base viva (idle)",
+    "explicando": "Antebraços erguidos e mãos levemente abertas durante explicações",
+    "apontando": "Braço direcionado ao objeto/lado de destaque na cena",
+    "assinatura": "Leve inclinação para frente com pulso curto de ênfase na frase-assinatura"
+  }
+}

@@ -84,6 +84,7 @@ export class StorytellingModule {
 
     this.roteiro = null;
     this.sceneEntries = [];
+    this.beatTimeline = [];
     this.characterRig = null;
     this.environmentHandle = null;
     this.captionRenderKey = '';
@@ -152,6 +153,7 @@ export class StorytellingModule {
     // 3. Configura cues do personagem, takes do Director e delega cada cena à especialização.
     const characterCues = [];
     this.director.clearShots();
+    this.director.setCameraPresets(roteiro.contextoNarrativo?.cameraPresets || {});
 
     for (let i = 0; i < cenas.length; i++) {
       const cena = cenas[i];
@@ -176,7 +178,8 @@ export class StorytellingModule {
         index: i,
         cena,
         palette,
-        handle
+        handle,
+        wordTimings: this._buildWordTimings(cena)
       });
 
       // Posição harmoniosa do personagem por módulo/beat para composição vertical 9:16,
@@ -213,7 +216,34 @@ export class StorytellingModule {
 
     this.characterRig.setNarrativeCues(characterCues);
 
-    // 3. Registra sincronização determinística mestre na Timeline.
+    // 3b. Compila linha do tempo global de `beats` declarativos (câmera + FX) de todas as cenas.
+    this.beatTimeline = [];
+    for (let i = 0; i < cenas.length; i++) {
+      const cena = cenas[i];
+      if (!Array.isArray(cena.beats)) continue;
+      const sceneStart = Number(cena.inicio || 0);
+      const sceneEnd = Number(cena.fim || sceneStart + 5);
+      for (const beat of cena.beats) {
+        if (!beat) continue;
+        const globalAt = sceneStart + Math.max(0, Number(beat.at ?? 0));
+        this.beatTimeline.push({
+          sceneIndex: i,
+          sceneId: cena.id,
+          sceneStart,
+          sceneEnd,
+          at: Number(beat.at ?? 0),
+          globalAt,
+          camera: beat.camera || null,
+          fx: beat.fx || null,
+          sfx: beat.sfx || null,
+          gesto: beat.gesto || beat.gesture || null
+        });
+      }
+    }
+    this.beatTimeline.sort((a, b) => a.globalAt - b.globalAt);
+    this.director.setBeats(this.beatTimeline);
+
+    // 4. Registra sincronização determinística mestre na Timeline.
     this._unregisterSync = this.timeline.registerSyncHandler((time, state) => {
       this.syncAtTime(time, state?.isPlaying ?? false);
     });
@@ -296,7 +326,18 @@ export class StorytellingModule {
     const fogDensity = lerp(prev.palette.fogDensidade, active.palette.fogDensidade, blend);
     const ambientIntensity = lerp(prev.palette.intensidadeAmbient, active.palette.intensidadeAmbient, blend);
     const keyIntensity = lerp(prev.palette.intensidadeKey, active.palette.intensidadeKey, blend);
-    const rimIntensity = lerp(prev.palette.intensidadeRim, active.palette.intensidadeRim, blend);
+    let rimIntensity = lerp(prev.palette.intensidadeRim, active.palette.intensidadeRim, blend);
+
+    // 1b. Avalia FX declarativos de `beats` (`rippleTransition`, `lightShift`, `flash`, `freeze`/`unfreeze`, `highlight`).
+    const beatState = this._evaluateBeatFxAtTime(time);
+    if (beatState.lightTint && beatState.lightShiftWeight > 0) {
+      this._tmpColorA.set(beatState.lightTint);
+      this._accentColor.lerp(this._tmpColorA, beatState.lightShiftWeight);
+      rimIntensity += beatState.rimBoost * beatState.lightShiftWeight;
+    }
+    if (beatState.highlightPulse > 0) {
+      rimIntensity += beatState.highlightPulse * 24;
+    }
 
     this.engine.setAtmosphere({
       bgColor: this._bgColor,
@@ -308,10 +349,10 @@ export class StorytellingModule {
       rimIntensity
     });
 
-    // 2. Direção determinística do CharacterRig.
+    // 2. Direção determinística do CharacterRig (incluindo estado de gestos via beats).
     if (this.characterRig) {
       this.characterRig.setAccentColor(this._accentColor);
-      this.characterRig.syncAtTime(time);
+      this.characterRig.syncAtTime(time, beatState);
     }
 
     // 2b. Sincronização determinística do cenário 3D persistente (se definido no roteiro).
@@ -326,7 +367,8 @@ export class StorytellingModule {
         localTime: envLocalTime,
         duration: envDur,
         progress: clamp(envLocalTime / envDur, 0, 1),
-        cenas: this.roteiro?.cenas || []
+        cenas: this.roteiro?.cenas || [],
+        beatState
       });
     }
 
@@ -359,8 +401,152 @@ export class StorytellingModule {
       }
     }
 
-    // 4. Overlay 2D in-canvas (badge de beat + legenda sincronizada para WebM e Render Pro).
-    this._renderOverlay(time, active);
+    // 4. Overlay 2D in-canvas (badge de beat + legenda + FX de rippleTransition/flash).
+    this._renderOverlay(time, active, beatState);
+  }
+
+  /**
+   * Avalia de forma 100% determinística o estado de todos os FX declarados em `beats` no instante `time`.
+   */
+  _evaluateBeatFxAtTime(time) {
+    const state = {
+      hasFreezeBeats: false,
+      frozen: false,
+      freezeTime: null,
+      unfreezeTime: null,
+      sceneStateIndex: 0,
+      lastStateSwitchTime: null,
+      screenWash: null,
+      flash: null,
+      lightTint: null,
+      lightShiftWeight: 0,
+      rimBoost: 0,
+      highlightPulse: 0,
+      highlightTarget: null,
+      highlights: {},
+      gestureState: {
+        hasGestures: false,
+        from: 'neutro',
+        to: 'neutro',
+        blend: 1,
+        elapsed: 0
+      }
+    };
+
+    for (const b of this.beatTimeline) {
+      // Avalia disparos declarativos de gesto do personagem (`beat.gesto`)
+      if (b.gesto) {
+        state.gestureState.hasGestures = true;
+        const gName = typeof b.gesto === 'string' ? b.gesto : b.gesto.name || b.gesto.action || 'neutro';
+        const gDur =
+          typeof b.gesto === 'object' && b.gesto.duration != null
+            ? Math.max(0.08, Number(b.gesto.duration))
+            : 0.45;
+        const gDt = time - b.globalAt;
+        if (gDt >= 0) {
+          state.gestureState.from = state.gestureState.to;
+          state.gestureState.to = gName;
+          state.gestureState.blend = smoothstep(0, gDur, gDt);
+          state.gestureState.elapsed = gDt;
+        }
+      }
+
+      if (!b.fx) continue;
+      const fxList = Array.isArray(b.fx) ? b.fx : [b.fx];
+
+      for (const fx of fxList) {
+        if (!fx) continue;
+        const action = fx.action || '';
+
+        if (action === 'freeze') {
+          state.hasFreezeBeats = true;
+          if (state.freezeTime === null) state.freezeTime = b.globalAt;
+        } else if (action === 'unfreeze') {
+          state.hasFreezeBeats = true;
+          if (state.unfreezeTime === null) state.unfreezeTime = b.globalAt;
+        }
+
+        const dt = time - b.globalAt;
+        if (dt < 0) continue;
+
+        if (action === 'freeze') {
+          state.frozen = true;
+          state.freezeTime = b.globalAt;
+          if (fx.lightTint) {
+            state.lightTint = fx.lightTint;
+            state.lightShiftWeight = Math.max(state.lightShiftWeight, smoothstep(0, 0.35, dt) * 0.72);
+          }
+        } else if (action === 'unfreeze') {
+          state.frozen = false;
+          state.unfreezeTime = b.globalAt;
+          if (fx.lightTint) {
+            state.lightTint = fx.lightTint;
+            state.lightShiftWeight = Math.max(state.lightShiftWeight, (1 - smoothstep(0, 0.6, dt)) * 0.5);
+          }
+        } else if (action === 'screenWash' || action === 'rippleTransition') {
+          const dur = Math.max(0.12, Number(fx.duration ?? 0.3));
+          const attack = Math.min(dur * 0.4, Math.max(0.03, Number(fx.attack ?? 0.08)));
+          // Se o screenWash declara `then: "switchSceneState"`, vira a chave de estado exatamente no pico da cobertura!
+          if (fx.then === 'switchSceneState' && dt >= attack) {
+            state.sceneStateIndex += 1;
+            state.lastStateSwitchTime = b.globalAt + attack;
+          }
+          if (dt <= dur) {
+            const maxOpacity = clamp(Number(fx.maxOpacity ?? 0.9), 0.1, 0.98);
+            let washAlpha;
+            if (dt < attack) {
+              // Sobe rápido (0 -> maxOpacity em ~0.08s)
+              const u = clamp(dt / attack, 0, 1);
+              washAlpha = maxOpacity * (u * u * (3 - 2 * u));
+            } else {
+              // Desce suavemente (ease-out em ~0.22s)
+              const u = clamp((dt - attack) / Math.max(0.01, dur - attack), 0, 1);
+              washAlpha = maxOpacity * Math.pow(1 - u, 2.1);
+            }
+            state.screenWash = {
+              alpha: washAlpha,
+              color: fx.color || fx.lightTint || '#e0f2fe'
+            };
+          }
+        } else if (action === 'switchSceneState') {
+          state.sceneStateIndex += 1;
+          state.lastStateSwitchTime = b.globalAt;
+        } else if (action === 'lightShift') {
+          if (time < b.sceneEnd) {
+            const dur = Math.max(0.1, Number(fx.duration ?? 0.4));
+            state.lightTint = fx.lightTint || fx.color || '#f59e0b';
+            state.lightShiftWeight = Math.max(
+              state.lightShiftWeight,
+              smoothstep(0, dur, dt) * clamp(Number(fx.intensity ?? 0.75), 0.1, 1)
+            );
+            state.rimBoost = Math.max(state.rimBoost, Number(fx.rimBoost ?? 26));
+          }
+        } else if (action === 'flash') {
+          const dur = Math.max(0.08, Number(fx.duration ?? 0.18));
+          if (dt <= dur) {
+            const p = dt / dur;
+            const alpha = (1 - p) * (1 - p) * clamp(Number(fx.intensity ?? 0.42), 0.05, 0.9);
+            state.flash = {
+              alpha,
+              color: fx.color || '#ffffff'
+            };
+          }
+        } else if (action === 'highlight') {
+          const dur = Math.max(0.15, Number(fx.duration ?? 1.15));
+          if (dt <= dur) {
+            const p = dt / dur;
+            const pulse = Math.sin(p * Math.PI) * clamp(Number(fx.intensity ?? 0.95), 0.1, 1.5);
+            state.highlightPulse = Math.max(state.highlightPulse, pulse);
+            if (fx.target) {
+              state.highlightTarget = fx.target;
+              state.highlights[fx.target] = Math.max(state.highlights[fx.target] || 0, pulse);
+            }
+          }
+        }
+      }
+    }
+
+    return state;
   }
 
   _buildOverlayGraphics() {
@@ -386,7 +572,7 @@ export class StorytellingModule {
     this.engine.overlayScene.add(overlayMesh);
   }
 
-  _renderOverlay(time, active) {
+  _renderOverlay(time, active, beatState = null) {
     const { cena, index } = active;
     const segDur = Math.max(0.001, cena.fim - cena.inicio);
     const localT = clamp(time - cena.inicio, 0, segDur);
@@ -396,11 +582,15 @@ export class StorytellingModule {
         ? 1
         : 1 - smootherstep(segDur - 0.36, segDur, localT);
     const alpha = Math.min(fadeIn, fadeOut);
-    const slideY = (1 - fadeIn) * 16 - (1 - fadeOut) * 10;
-    const sceneProgress = clamp(localT / segDur, 0, 1);
-    const accentHex = `#${this._accentColor.getHexString()}`;
 
-    const key = `${cena.id}|${alpha.toFixed(3)}|${sceneProgress.toFixed(3)}|${accentHex}`;
+    const wordState = this._getActiveWordAtTime(active, time);
+    const hasOverlayFx = Boolean(beatState?.screenWash || beatState?.flash);
+    const wordKey = wordState
+      ? `${wordState.index}:${wordState.pop.toFixed(3)}`
+      : 'none';
+    const key = hasOverlayFx
+      ? `fx:${time.toFixed(3)}|${wordKey}`
+      : `${cena.id}|${alpha.toFixed(3)}|${wordKey}`;
     if (key === this.captionRenderKey) return;
     this.captionRenderKey = key;
 
@@ -421,102 +611,147 @@ export class StorytellingModule {
     ctx.fillStyle = botGrad;
     ctx.fillRect(0, VIDEO_HEIGHT - 560, VIDEO_WIDTH, 560);
 
-    // Pill superior indicando o Beat narrativo + Módulo + Take.
-    const beatLabel = BEAT_LABELS[cena.beat] || String(cena.beat || 'STORY').toUpperCase();
-    const headerText = `${beatLabel}  •  ${(cena.modulo || '').toUpperCase()}  •  ${(cena.take || '').toUpperCase()}`;
+    // (Proibido desenhar badges/pills técnicos de debug sobre o vídeo — metadados de beat/módulo/take vivem apenas na barra superior da HUD fora do canvas.)
 
-    ctx.save();
-    ctx.globalAlpha = 0.35 + alpha * 0.65;
-    ctx.font = '700 24px "Inter", "Segoe UI", system-ui, sans-serif';
-    const textW = ctx.measureText(headerText).width;
-    const pillW = textW + 78;
-    const pillH = 54;
-    const pillX = (VIDEO_WIDTH - pillW) / 2;
-    const pillY = 86;
-
-    this._roundRect(ctx, pillX, pillY, pillW, pillH, 27);
-    ctx.fillStyle = 'rgba(10, 15, 30, 0.74)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = accentHex;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(pillX + 30, pillY + pillH / 2, 7, 0, Math.PI * 2);
-    ctx.fillStyle = accentHex;
-    ctx.fill();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(headerText, pillX + 50, pillY + pillH / 2 + 1);
-    ctx.restore();
-
-    // Legenda ancorada no terço inferior (respeitando margem segura inferior de 200px para Reels/TikTok).
-    if (cena.fala) {
+    // Legenda dinâmica palavra por palavra (somente a palavra falada, sem caixa de fundo nem barra de progresso).
+    if (wordState?.text) {
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.translate(0, slideY);
+      const popEase = 1 - Math.pow(1 - wordState.pop, 3);
+      const popScale = 0.88 + popEase * 0.12 + Math.sin(wordState.pop * Math.PI) * 0.04;
+      const wordAlpha = alpha * clamp(wordState.pop * 4, 0, 1);
+      const captionY = VIDEO_HEIGHT - 280;
 
-      const boxW = 940;
-      const boxX = (VIDEO_WIDTH - boxW) / 2;
-      const padX = 44;
-      const padY = 26;
-      const lineH = 50;
-      const bottomSafeMargin = 200;
+      ctx.globalAlpha = wordAlpha;
+      ctx.translate(VIDEO_WIDTH / 2, captionY + (1 - popEase) * 8);
+      ctx.scale(popScale, popScale);
 
-      ctx.font = '700 38px "Inter", "Segoe UI", system-ui, sans-serif';
-      const lines = this._wrapText(ctx, cena.fala, boxW - padX * 2);
-      const boxH = lines.length * lineH + padY * 2 + 16;
-      const boxY = VIDEO_HEIGHT - bottomSafeMargin - boxH;
-
-      this._roundRect(ctx, boxX, boxY, boxW, boxH, 26);
-      ctx.fillStyle = 'rgba(8, 12, 24, 0.80)';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-      ctx.stroke();
-
-      // Barra de progresso do beat atual.
-      this._roundRect(ctx, boxX + 44, boxY + 16, boxW - 88, 5, 3);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.fill();
-      const fillW = (boxW - 88) * sceneProgress;
-      if (fillW > 4) {
-        this._roundRect(ctx, boxX + 44, boxY + 16, fillW, 5, 3);
-        ctx.fillStyle = accentHex;
-        ctx.fill();
+      let fontSize = 84;
+      ctx.font = `900 ${fontSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+      const maxWordW = 920;
+      const measured = ctx.measureText(wordState.text).width;
+      if (measured > maxWordW) {
+        fontSize = Math.max(46, Math.floor((fontSize * maxWordW) / measured));
+        ctx.font = `900 ${fontSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
       }
 
-      ctx.fillStyle = '#f8fafc';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const startY = boxY + padY + 34;
-      for (let l = 0; l < lines.length; l++) {
-        ctx.fillText(lines[l], VIDEO_WIDTH / 2, startY + l * lineH);
-      }
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
 
+      // Sombra suave + contorno escuro nítido para leitura imediata sem placeholder/caixa atrás
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 6;
+      ctx.lineWidth = Math.max(10, Math.round(fontSize * 0.17));
+      ctx.strokeStyle = 'rgba(4, 8, 18, 0.92)';
+      ctx.strokeText(wordState.text, 0, 0);
+
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(wordState.text, 0, 0);
+
+      ctx.restore();
+    }
+
+    // Efeito `screenWash`: cobertura limpa de tela cheia (sobe rápido em ~0.08s e desce com ease-out em ~0.22s).
+    if (beatState?.screenWash && beatState.screenWash.alpha > 0.005) {
+      ctx.save();
+      ctx.globalAlpha = beatState.screenWash.alpha;
+      ctx.fillStyle = beatState.screenWash.color;
+      ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+      ctx.restore();
+    }
+
+    // Efeito `flash`: pulso curto de exposição/brilho sincronizado ao impacto.
+    if (beatState?.flash && beatState.flash.alpha > 0.005) {
+      ctx.save();
+      ctx.globalAlpha = beatState.flash.alpha;
+      ctx.fillStyle = beatState.flash.color;
+      ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
       ctx.restore();
     }
 
     this.overlayTexture.needsUpdate = true;
   }
 
-  _wrapText(ctx, text, maxWidth) {
-    const words = text.split(/\s+/);
-    const lines = [];
-    let current = '';
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (ctx.measureText(candidate).width <= maxWidth) {
-        current = candidate;
-      } else {
-        if (current) lines.push(current);
-        current = word;
+  /**
+   * Gera a linha do tempo determinística palavra por palavra para a legenda dinâmica da cena.
+   * Usa limites reais da fala do áudio (`AudioSync.getClipSpeechBounds`) quando disponíveis,
+   * ou distribui proporcionalmente pelo peso silábico + pausas de pontuação na janela da cena.
+   */
+  _buildWordTimings(cena) {
+    if (Array.isArray(cena.palavras) && cena.palavras.length > 0) {
+      const base = Number(cena.inicio || 0);
+      return cena.palavras
+        .filter((p) => p && String(p.text || p.palavra || '').trim())
+        .map((p) => ({
+          text: String(p.text || p.palavra).trim(),
+          start: base + Number(p.start ?? p.inicio ?? 0),
+          end: base + Number(p.end ?? p.fim ?? 0.25)
+        }));
+    }
+
+    const rawText = String(cena.fala || '').trim();
+    if (!rawText) return [];
+
+    // Remove pontuação isolada (ex.: travessão "—") para nunca aparecer sozinha como palavra
+    const tokens = rawText
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => /[A-Za-zÀ-ÖØ-öø-ÿ0-9]/.test(w));
+    if (tokens.length === 0) return [];
+
+    const sceneStart = Number(cena.inicio || 0);
+    const sceneEnd = Math.max(sceneStart + 0.1, Number(cena.fim || sceneStart + 4));
+    const bounds = this.audioSync?.getClipSpeechBounds?.(cena.id) || null;
+    const speechStart = bounds ? bounds.speechStart : sceneStart + Math.min(0.08, (sceneEnd - sceneStart) * 0.05);
+    const speechEnd = bounds ? bounds.speechEnd : sceneEnd - Math.min(0.12, (sceneEnd - sceneStart) * 0.05);
+    const totalDur = Math.max(0.15, speechEnd - speechStart);
+
+    const weights = tokens.map((word) => {
+      const letters = word.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9]/g, '').length;
+      let w = Math.max(2.2, letters * 0.95);
+      if (/\.\.\.|…|—$/.test(word)) w += 3.2;
+      else if (/[.!?]$/.test(word)) w += 2.4;
+      else if (/[,;:]$/.test(word)) w += 1.3;
+      return w;
+    });
+
+    const sumW = weights.reduce((acc, v) => acc + v, 0) || 1;
+    let cursor = speechStart;
+    return tokens.map((text, idx) => {
+      const dur = (weights[idx] / sumW) * totalDur;
+      const start = cursor;
+      const end = idx === tokens.length - 1 ? speechEnd : cursor + dur;
+      cursor = end;
+      return { text, start, end };
+    });
+  }
+
+  _getActiveWordAtTime(entry, time) {
+    const words = entry?.wordTimings;
+    if (!words || words.length === 0) return null;
+
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (time >= w.start && time < w.end) {
+        const pop = clamp((time - w.start) / 0.09, 0, 1);
+        return { index: i, text: w.text, pop };
       }
     }
-    if (current) lines.push(current);
-    return lines;
+
+    // Mantém a última palavra brevemente até o fim da cena sem piscar
+    const last = words[words.length - 1];
+    if (time >= last.start && time <= (entry.cena.fim ?? last.end) + 0.001) {
+      const pop = clamp((time - last.start) / 0.09, 0, 1);
+      return { index: words.length - 1, text: last.text, pop };
+    }
+
+    return null;
   }
 
   _roundRect(ctx, x, y, w, h, r) {

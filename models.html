@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Biblioteca de Modelos 3D — Cineas</title>
+  </head>
+  <body>
+    <div id="models-app" class="viewer-layout">
+      <aside class="viewer-sidebar" aria-label="Biblioteca de modelos 3D">
+        <header class="sidebar-header">
+          <div class="brand-row">
+            <span class="brand-dot"></span>
+            <h1 class="brand-title">Cineas Models</h1>
+          </div>
+          <p class="brand-subtitle">Biblioteca 3D reutilizável (<code>src/models/</code>)</p>
+        </header>
+
+        <nav class="model-list" id="model-list" aria-label="Modelos registrados"></nav>
+
+        <section class="model-details" id="model-details">
+          <div class="details-label">DETALHES DO MODELO</div>
+          <h2 class="details-name" id="details-name">—</h2>
+          <p class="details-desc" id="details-desc"></p>
+          <div class="details-parts" id="details-parts"></div>
+          <div class="details-stats" id="details-stats"></div>
+        </section>
+
+        <footer class="sidebar-footer">
+          <a href="/" class="back-link">← Voltar ao Estúdio de Vídeo</a>
+        </footer>
+      </aside>
+
+      <main class="viewer-stage">
+        <div id="viewport" class="viewport"></div>
+
+        <div class="viewer-toolbar" role="toolbar" aria-label="Controles de visualização">
+          <button type="button" class="tool-btn" id="btn-reset-cam" title="Resetar câmera (R)">
+            Resetar Câmera
+          </button>
+          <button type="button" class="tool-btn" id="btn-wireframe" aria-pressed="false" title="Alternar wireframe (W)">
+            Wireframe
+          </button>
+          <button type="button" class="tool-btn is-active" id="btn-grid" aria-pressed="true" title="Alternar grid e eixos (G)">
+            Grid &amp; Eixos
+          </button>
+          <div class="tool-divider" id="state-divider" hidden></div>
+          <div class="state-toggle" id="state-toggle" role="group" aria-label="Estado do modelo" hidden>
+            <button type="button" class="state-btn is-active" id="btn-state-assembled" data-state="assembled">
+              Montado
+            </button>
+            <button type="button" class="state-btn" id="btn-state-exploded" data-state="exploded">
+              Explodido
+            </button>
+          </div>
+        </div>
+
+        <div class="viewer-hint">
+          Arraste para girar • Scroll para zoom • Botão direito para mover
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="/src/viewer/models-viewer.js"></script>
+  </body>
+</html>

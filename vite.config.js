@@ -5,6 +5,7 @@ import { defineConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS_DIR = path.resolve(__dirname, 'projects');
+const GLOBAL_SFX_DIR = path.resolve(__dirname, 'assets', 'sfx');
 
 function listProjects() {
   if (!fs.existsSync(PROJECTS_DIR)) return [];
@@ -30,10 +31,35 @@ function cineasProjectsPlugin() {
       server.middlewares.use((req, res, next) => {
         const reqUrl = (req.url || '').split('?')[0];
 
+        if (reqUrl === '/models' || reqUrl === '/models/') {
+          req.url = '/models.html';
+          next();
+          return;
+        }
+
         if (reqUrl === '/__cineas__/projects') {
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           res.end(JSON.stringify({ projects: listProjects() }));
+          return;
+        }
+
+        if (reqUrl.startsWith('/assets/sfx/')) {
+          const decoded = decodeURIComponent(reqUrl.slice('/assets/sfx/'.length));
+          const resolved = path.resolve(GLOBAL_SFX_DIR, decoded);
+          const insideSfx =
+            resolved === GLOBAL_SFX_DIR || resolved.startsWith(GLOBAL_SFX_DIR + path.sep);
+
+          if (!insideSfx || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+            res.statusCode = 404;
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.end('Global SFX asset not found');
+            return;
+          }
+
+          res.statusCode = 200;
+          res.setHeader('Content-Type', resolved.endsWith('.mp3') ? 'audio/mpeg' : 'audio/wav');
+          fs.createReadStream(resolved).pipe(res);
           return;
         }
 
@@ -59,6 +85,10 @@ function cineasProjectsPlugin() {
       if (fs.existsSync(PROJECTS_DIR)) {
         fs.cpSync(PROJECTS_DIR, distProjects, { recursive: true });
       }
+      const distGlobalSfx = path.resolve(__dirname, 'dist', 'assets', 'sfx');
+      if (fs.existsSync(GLOBAL_SFX_DIR)) {
+        fs.cpSync(GLOBAL_SFX_DIR, distGlobalSfx, { recursive: true });
+      }
       const distMetaDir = path.resolve(__dirname, 'dist', '__cineas__');
       fs.mkdirSync(distMetaDir, { recursive: true });
       fs.writeFileSync(
@@ -80,6 +110,12 @@ export default defineConfig({
     }
   },
   build: {
-    target: 'esnext'
+    target: 'esnext',
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, 'index.html'),
+        models: path.resolve(__dirname, 'models.html')
+      }
+    }
   }
 });

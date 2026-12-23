@@ -280,7 +280,7 @@ export class CharacterRig {
     }
   }
 
-  syncAtTime(time) {
+  syncAtTime(time, beatState = null) {
     if (this.cues.length === 0) return;
 
     let activeIdx = 0;
@@ -323,10 +323,23 @@ export class CharacterRig {
       mouthOpen = clamp(curr.boca * speakWindow * syllableWave, 0, 1);
     }
 
-    // 1. Controles do modelo procedural `.js` gerado pela CLI.
+    // 1. Controles do modelo procedural `.js` gerado pela CLI (passa contexto de fala e gestos).
     if (this.customControls) {
       this.customControls.setMouthOpen?.(mouthOpen);
-      this.customControls.updateAtTime?.(time);
+      const speechActivity =
+        typeof voiceAmp === 'number'
+          ? clamp(voiceAmp * 1.35, 0, 1)
+          : clamp(mouthOpen * 1.4, 0, 1);
+      this.customControls.updateAtTime?.(time, {
+        mouthOpen,
+        speechActivity,
+        isSpeaking: speechActivity > 0.08,
+        sceneStart: curr.start,
+        sceneEnd: curr.end,
+        pose: curr.pose,
+        beatState,
+        gestureState: beatState?.gestureState || null
+      });
     }
 
     // 2. Fallback procedural estilizado embutido.

@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import puppeteer from 'puppeteer';
 import ffmpegPath from 'ffmpeg-static';
+import { ensureDefaultSfxPlaceholders } from './generate-sfx.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PROJECTS_DIR = path.join(ROOT_DIR, 'projects');
+const GLOBAL_SFX_DIR = path.join(ROOT_DIR, 'assets', 'sfx');
 
 const VIDEO_WIDTH = 1080;
 const VIDEO_HEIGHT = 1920;
@@ -98,7 +100,82 @@ function resolveBackgroundTrack(projectDir) {
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
-function buildFfmpegArgs({ fps, renderDuration, audioTracks, bgTrackPath, outputPath }) {
+function resolveSfxFile(projectDir, filename) {
+  if (!filename) return null;
+  const clean = String(filename).replace(/^\.?\//, '');
+  const candidates = [
+    path.join(projectDir, 'assets', 'sfx', clean),
+    path.join(GLOBAL_SFX_DIR, clean)
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function resolveBeatSfxTracks(projectDir, cenas) {
+  const tracks = [];
+  for (const cena of cenas || []) {
+    if (!Array.isArray(cena.beats)) continue;
+    const sceneStart = Number(cena.inicio || 0);
+    for (const beat of cena.beats) {
+      if (!beat?.sfx?.file) continue;
+      const found = resolveSfxFile(projectDir, beat.sfx.file);
+      if (!found) {
+        console.warn(`⚠️  SFX não encontrado: "${beat.sfx.file}" (cena "${cena.id}")`);
+        continue;
+      }
+      const globalSec = sceneStart + Math.max(0, Number(beat.at ?? 0));
+      tracks.push({
+        sceneId: cena.id,
+        filePath: found,
+        delayMs: Math.max(0, Math.round(globalSec * 1000)),
+        gain: Math.max(0, Math.min(2, Number(beat.sfx.gain ?? 0.45)))
+      });
+    }
+  }
+  return tracks;
+}
+
+function resolveAmbienceTracks(projectDir, cenas) {
+  const tracks = [];
+  for (const cena of cenas || []) {
+    if (!cena?.ambience?.file) continue;
+    const found = resolveSfxFile(projectDir, cena.ambience.file);
+    if (!found) {
+      console.warn(`⚠️  Ambiência não encontrada: "${cena.ambience.file}" (cena "${cena.id}")`);
+      continue;
+    }
+    const sceneStart = Number(cena.inicio || 0);
+    const sceneEnd = Number(cena.fim || sceneStart + 5);
+    const fadeIn = Math.max(0, Number(cena.ambience.fadeIn ?? 0.4));
+    const fadeOutAt = cena.ambience.fadeOutAt != null ? Math.max(0, Number(cena.ambience.fadeOutAt)) : null;
+    const fadeOutDuration = Math.max(0.05, Number(cena.ambience.fadeOutDuration ?? 0.25));
+    const clipDuration =
+      fadeOutAt != null
+        ? Math.min(Math.max(0.1, sceneEnd - sceneStart), fadeOutAt + fadeOutDuration)
+        : Math.max(0.1, sceneEnd - sceneStart);
+
+    tracks.push({
+      sceneId: cena.id,
+      filePath: found,
+      delayMs: Math.max(0, Math.round(sceneStart * 1000)),
+      clipDuration,
+      gain: Math.max(0, Math.min(1.5, Number(cena.ambience.gain ?? 0.18))),
+      fadeIn: Math.min(fadeIn, clipDuration * 0.5),
+      fadeOutStart: fadeOutAt != null ? Math.min(fadeOutAt, clipDuration) : Math.max(0, clipDuration - fadeOutDuration),
+      fadeOutDuration
+    });
+  }
+  return tracks;
+}
+
+function buildFfmpegArgs({
+  fps,
+  renderDuration,
+  audioTracks,
+  sfxTracks = [],
+  ambienceTracks = [],
+  bgTrackPath,
+  outputPath
+}) {
   const args = [
     '-y',
     '-f', 'image2pipe',
@@ -107,43 +184,61 @@ function buildFfmpegArgs({ fps, renderDuration, audioTracks, bgTrackPath, output
     '-i', 'pipe:0'
   ];
 
+  let nextInputIdx = 1;
+
+  const voiceInputs = [];
   for (const track of audioTracks) {
     args.push('-i', track.filePath);
+    voiceInputs.push({ idx: nextInputIdx++, track });
   }
 
   let bgInputIdx = null;
   if (bgTrackPath) {
-    bgInputIdx = audioTracks.length + 1;
-    // Loop contínuo caso a trilha de fundo seja menor que a duração total do vídeo.
+    bgInputIdx = nextInputIdx++;
     args.push('-stream_loop', '-1', '-i', bgTrackPath);
   }
 
-  const hasVoice = audioTracks.length > 0;
-  const hasBg = Boolean(bgTrackPath);
+  const sfxInputs = [];
+  for (const track of sfxTracks) {
+    args.push('-i', track.filePath);
+    sfxInputs.push({ idx: nextInputIdx++, track });
+  }
 
-  if (hasVoice || hasBg) {
+  const ambInputs = [];
+  for (const track of ambienceTracks) {
+    args.push('-i', track.filePath);
+    ambInputs.push({ idx: nextInputIdx++, track });
+  }
+
+  const hasVoice = voiceInputs.length > 0;
+  const hasBg = bgInputIdx !== null;
+  const hasSfx = sfxInputs.length > 0;
+  const hasAmb = ambInputs.length > 0;
+
+  if (hasVoice || hasBg || hasSfx || hasAmb) {
     const filterParts = [];
+    const mixBuses = [];
 
     // 1. Narração: adelay por cena -> mixagem -> cadeia de masterização de estúdio.
     if (hasVoice) {
       const voiceLabels = [];
-      for (let i = 0; i < audioTracks.length; i++) {
-        const inputIdx = i + 1;
-        const delay = audioTracks[i].delayMs;
+      for (let i = 0; i < voiceInputs.length; i++) {
+        const { idx, track } = voiceInputs[i];
         const label = `v${i}`;
         voiceLabels.push(`[${label}]`);
         filterParts.push(
-          `[${inputIdx}:a]adelay=${delay}|${delay},aresample=48000,aformat=channel_layouts=stereo[${label}]`
+          `[${idx}:a]adelay=${track.delayMs}|${track.delayMs},aresample=48000,aformat=channel_layouts=stereo[${label}]`
         );
       }
 
-      if (audioTracks.length === 1) {
+      if (voiceInputs.length === 1) {
         filterParts.push(`${voiceLabels[0]}${VOICE_MASTERING_CHAIN}[voice_master]`);
       } else {
         filterParts.push(
-          `${voiceLabels.join('')}amix=inputs=${audioTracks.length}:duration=longest:dropout_transition=0:normalize=0,${VOICE_MASTERING_CHAIN}[voice_master]`
+          `${voiceLabels.join('')}amix=inputs=${voiceInputs.length}:duration=longest:dropout_transition=0:normalize=0,${VOICE_MASTERING_CHAIN}[voice_master]`
         );
       }
+      mixBuses.push('[voice_master]');
     }
 
     // 2. Trilha sonora opcional (bg.mp3 / bg.wav): -24dB + corte exato + fade-out nos últimos 1.5s.
@@ -153,17 +248,60 @@ function buildFfmpegArgs({ fps, renderDuration, audioTracks, bgTrackPath, output
       filterParts.push(
         `[${bgInputIdx}:a]atrim=0:${renderDuration.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=-24dB,afade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeDur.toFixed(3)}[bg_bed]`
       );
+      mixBuses.push('[bg_bed]');
     }
 
-    // 3. Bus final (`[aout]`): combina voz masterizada + trilha de fundo (se presente).
-    if (hasVoice && hasBg) {
-      filterParts.push(
-        `[voice_master][bg_bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`
-      );
-    } else if (hasVoice) {
-      filterParts.push(`[voice_master]anull[aout]`);
+    // 3. SFX pontuais (`beats[].sfx`): adelay global + volume.
+    if (hasSfx) {
+      const sfxLabels = [];
+      for (let i = 0; i < sfxInputs.length; i++) {
+        const { idx, track } = sfxInputs[i];
+        const label = `sfx${i}`;
+        sfxLabels.push(`[${label}]`);
+        filterParts.push(
+          `[${idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${track.gain.toFixed(3)},adelay=${track.delayMs}|${track.delayMs}[${label}]`
+        );
+      }
+      if (sfxInputs.length === 1) {
+        filterParts.push(`${sfxLabels[0]}anull[sfx_bus]`);
+      } else {
+        filterParts.push(
+          `${sfxLabels.join('')}amix=inputs=${sfxInputs.length}:duration=longest:dropout_transition=0:normalize=0[sfx_bus]`
+        );
+      }
+      mixBuses.push('[sfx_bus]');
+    }
+
+    // 4. Ambiências contínuas (`cena.ambience`): aloop + atrim + afade in/out + volume + adelay.
+    if (hasAmb) {
+      const ambLabels = [];
+      for (let i = 0; i < ambInputs.length; i++) {
+        const { idx, track } = ambInputs[i];
+        const label = `amb${i}`;
+        ambLabels.push(`[${label}]`);
+        const fadeInPart = track.fadeIn > 0.01 ? `,afade=t=in:st=0:d=${track.fadeIn.toFixed(3)}` : '';
+        const fadeOutPart = `,afade=t=out:st=${track.fadeOutStart.toFixed(3)}:d=${track.fadeOutDuration.toFixed(3)}`;
+        filterParts.push(
+          `[${idx}:a]aresample=48000,aformat=channel_layouts=stereo,aloop=loop=-1:size=2e+09,atrim=0:${track.clipDuration.toFixed(3)},asetpts=PTS-STARTPTS${fadeInPart}${fadeOutPart},volume=${track.gain.toFixed(3)},adelay=${track.delayMs}|${track.delayMs}[${label}]`
+        );
+      }
+      if (ambInputs.length === 1) {
+        filterParts.push(`${ambLabels[0]}anull[amb_bus]`);
+      } else {
+        filterParts.push(
+          `${ambLabels.join('')}amix=inputs=${ambInputs.length}:duration=longest:dropout_transition=0:normalize=0[amb_bus]`
+        );
+      }
+      mixBuses.push('[amb_bus]');
+    }
+
+    // 5. Bus final (`[aout]`): combina voz masterizada + trilha + SFX + ambiências sem abafar a voz.
+    if (mixBuses.length === 1) {
+      filterParts.push(`${mixBuses[0]}anull[aout]`);
     } else {
-      filterParts.push(`[bg_bed]anull[aout]`);
+      filterParts.push(
+        `${mixBuses.join('')}amix=inputs=${mixBuses.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
+      );
     }
 
     args.push(
@@ -237,7 +375,10 @@ async function main() {
   const totalFrames = cli.maxFrames ? Math.min(calculatedFrames, cli.maxFrames) : calculatedFrames;
   const renderDuration = totalFrames / fps;
 
+  ensureDefaultSfxPlaceholders(GLOBAL_SFX_DIR);
   const audioTracks = resolveSceneAudioFiles(projectDir, roteiro.cenas);
+  const sfxTracks = resolveBeatSfxTracks(projectDir, roteiro.cenas);
+  const ambienceTracks = resolveAmbienceTracks(projectDir, roteiro.cenas);
   const bgTrackPath = resolveBackgroundTrack(projectDir);
   const outputDir = path.join(projectDir, 'output');
   fs.mkdirSync(outputDir, { recursive: true });
@@ -247,6 +388,7 @@ async function main() {
   console.log(`   Projeto: ${projectSlug}`);
   console.log(`   Frames: ${totalFrames} (${renderDuration.toFixed(2)}s)`);
   console.log(`   Narração: ${audioTracks.length} faixa(s) [Masterização: highpass + acompressor + EQ + loudnorm -14 LUFS]`);
+  console.log(`   SFX (beats): ${sfxTracks.length} evento(s) | Ambiências: ${ambienceTracks.length} faixa(s)`);
   console.log(`   Trilha de fundo: ${bgTrackPath ? path.basename(bgTrackPath) + ' (-24dB + fade-out 1.5s)' : 'nenhuma (opcional: assets/audio/bg.mp3)'}`);
   console.log(`   Saída: projects/${projectSlug}/output/${cli.output}\n`);
 
@@ -319,6 +461,8 @@ async function main() {
       fps,
       renderDuration,
       audioTracks,
+      sfxTracks,
+      ambienceTracks,
       bgTrackPath,
       outputPath
     });

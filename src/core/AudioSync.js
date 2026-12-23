@@ -22,9 +22,16 @@ export class AudioSync {
     this.mediaStreamDest = null;
 
     this.clips = [];
+    this.sfxEvents = [];
+    this.ambienceTracks = [];
     this.activePlayback = null;
+    this.activeSfxSources = new Set();
+    this.activeAmbience = null;
+    this.lastSyncTime = -1;
+    this.firedBeatIds = new Set();
     this.muted = false;
     this.hasAudio = false;
+    this._sfxBufferCache = new Map();
   }
 
   ensureContext() {
@@ -62,13 +69,45 @@ export class AudioSync {
     return this.ctx;
   }
 
+  async _resolveAndDecodeSfx(file, assetLoader, ctx) {
+    if (!file) return null;
+    const clean = String(file).replace(/^\.?\//, '');
+    const cacheKey = `${assetLoader.projectName}:${clean}`;
+    if (this._sfxBufferCache.has(cacheKey)) {
+      return this._sfxBufferCache.get(cacheKey);
+    }
+
+    const projectUrl = assetLoader.getProjectAssetUrl('assets/sfx', clean);
+    const globalUrl = `/assets/sfx/${encodeURIComponent(clean)}`;
+
+    for (const url of [projectUrl, globalUrl]) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const arrBuf = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+        this._sfxBufferCache.set(cacheKey, decoded);
+        return decoded;
+      } catch {
+        // Tenta próximo fallback
+      }
+    }
+
+    console.warn(`[AudioSync] SFX/ambiência não encontrado: "${clean}" (nem no projeto nem em assets/sfx/).`);
+    return null;
+  }
+
   /**
-   * Carrega e decodifica os arquivos de áudio das cenas (`.wav` do Gemini TTS ou `.mp3`).
-   * Projetos sem TTS rodado seguem normalmente sem erros (`hasAudio = false`).
+   * Carrega e decodifica os arquivos de áudio das cenas (`.wav` do Gemini TTS ou `.mp3`),
+   * além de SFX pontuais (`beats[].sfx`) e ambiências contínuas (`cena.ambience`).
    */
   async loadClips(cenas, assetLoader) {
     this.stopAll();
     this.clips = [];
+    this.sfxEvents = [];
+    this.ambienceTracks = [];
+    this.firedBeatIds.clear();
+    this.lastSyncTime = -1;
     this.hasAudio = false;
 
     const ctx = this.ensureContext();
@@ -107,7 +146,68 @@ export class AudioSync {
 
     const results = await Promise.all(loads);
     this.clips = results.filter(Boolean).sort((a, b) => a.playStart - b.playStart);
-    this.hasAudio = this.clips.length > 0;
+
+    // Carrega SFX pontuais declarados em `cena.beats[].sfx`
+    const sfxPromises = [];
+    const ambPromises = [];
+
+    for (const cena of cenas || []) {
+      const sceneStart = Number(cena.inicio || 0);
+      const sceneEnd = Number(cena.fim || sceneStart + 5);
+
+      if (Array.isArray(cena.beats)) {
+        cena.beats.forEach((beat, bIdx) => {
+          if (!beat?.sfx?.file) return;
+          const at = Math.max(0, Number(beat.at ?? 0));
+          const globalTime = sceneStart + at;
+          const gain = clamp(Number(beat.sfx.gain ?? 0.45), 0, 2);
+          const id = `${cena.id}:beat:${bIdx}:${beat.sfx.file}`;
+          sfxPromises.push(
+            this._resolveAndDecodeSfx(beat.sfx.file, assetLoader, ctx).then((buffer) =>
+              buffer ? { id, globalTime, gain, buffer } : null
+            )
+          );
+        });
+      }
+
+      if (cena.ambience?.file) {
+        const amb = cena.ambience;
+        const gain = clamp(Number(amb.gain ?? 0.18), 0, 1.5);
+        const fadeIn = Math.max(0, Number(amb.fadeIn ?? 0.4));
+        const fadeOutAt = amb.fadeOutAt != null ? Math.max(0, Number(amb.fadeOutAt)) : null;
+        const fadeOutDuration = Math.max(0.05, Number(amb.fadeOutDuration ?? 0.25));
+        const effectiveEnd =
+          fadeOutAt != null ? Math.min(sceneEnd, sceneStart + fadeOutAt + fadeOutDuration) : sceneEnd;
+
+        ambPromises.push(
+          this._resolveAndDecodeSfx(amb.file, assetLoader, ctx).then((buffer) =>
+            buffer
+              ? {
+                  id: `${cena.id}:amb:${amb.file}`,
+                  sceneStart,
+                  sceneEnd,
+                  effectiveEnd,
+                  gain,
+                  fadeIn,
+                  fadeOutAt,
+                  fadeOutDuration,
+                  buffer
+                }
+              : null
+          )
+        );
+      }
+    }
+
+    const [sfxLoaded, ambLoaded] = await Promise.all([
+      Promise.all(sfxPromises),
+      Promise.all(ambPromises)
+    ]);
+    this.sfxEvents = sfxLoaded.filter(Boolean).sort((a, b) => a.globalTime - b.globalTime);
+    this.ambienceTracks = ambLoaded.filter(Boolean).sort((a, b) => a.sceneStart - b.sceneStart);
+
+    this.hasAudio =
+      this.clips.length > 0 || this.sfxEvents.length > 0 || this.ambienceTracks.length > 0;
   }
 
   /**
@@ -145,6 +245,39 @@ export class AudioSync {
     }
 
     return out;
+  }
+
+  /**
+   * Retorna os limites exatos de fala ativa (`speechStart`, `speechEnd`) do áudio da cena,
+   * detectados a partir do envelope RMS pré-calculado (100% determinístico).
+   */
+  getClipSpeechBounds(sceneId) {
+    const clip = this.clips.find((c) => c.id === sceneId);
+    if (!clip || !clip.envelope || clip.envelope.length === 0) return null;
+
+    let firstIdx = 0;
+    let lastIdx = clip.envelope.length - 1;
+    for (let i = 0; i < clip.envelope.length; i++) {
+      if (clip.envelope[i] > 0.05) {
+        firstIdx = i;
+        break;
+      }
+    }
+    for (let i = clip.envelope.length - 1; i >= firstIdx; i--) {
+      if (clip.envelope[i] > 0.05) {
+        lastIdx = i;
+        break;
+      }
+    }
+
+    const speechStart = clip.playStart + firstIdx / ENVELOPE_FPS;
+    const speechEnd = Math.min(clip.playEnd, clip.playStart + (lastIdx + 1) / ENVELOPE_FPS);
+    return {
+      playStart: clip.playStart,
+      playEnd: clip.playEnd,
+      speechStart,
+      speechEnd: Math.max(speechStart + 0.1, speechEnd)
+    };
   }
 
   /**
@@ -193,13 +326,15 @@ export class AudioSync {
   }
 
   /**
-   * Sincroniza reprodução com Play, Pause e Scrubbing da Timeline.
+   * Sincroniza reprodução de voz, SFX pontuais (`beats[].sfx`) e ambiências (`ambience`)
+   * com Play, Pause e Scrubbing da Timeline.
    */
   syncPlayback(timeInSeconds, isPlaying) {
     if (this.renderMode || !this.hasAudio) return;
 
     if (!isPlaying) {
       this.stopAll();
+      this.lastSyncTime = timeInSeconds;
       return;
     }
 
@@ -210,28 +345,150 @@ export class AudioSync {
       ctx.resume().catch(() => {});
     }
 
+    // Se houve scrub/salto para trás ou salto grande para frente, reseta o controle de beats disparados.
+    const jumped =
+      this.lastSyncTime < 0 ||
+      timeInSeconds < this.lastSyncTime - 0.02 ||
+      timeInSeconds - this.lastSyncTime > 0.45;
+    if (jumped) {
+      this.firedBeatIds.clear();
+      for (const ev of this.sfxEvents) {
+        if (ev.globalTime < timeInSeconds - 0.05) {
+          this.firedBeatIds.add(ev.id);
+        }
+      }
+    }
+
+    // 1. Disparo único por passagem para SFX pontuais (`beats[].sfx`).
+    for (const ev of this.sfxEvents) {
+      if (this.firedBeatIds.has(ev.id)) continue;
+      const crossedForward =
+        this.lastSyncTime >= 0 &&
+        this.lastSyncTime < ev.globalTime &&
+        timeInSeconds >= ev.globalTime;
+      const nearStart =
+        jumped && timeInSeconds >= ev.globalTime && timeInSeconds <= ev.globalTime + 0.08;
+
+      if (crossedForward || nearStart) {
+        this.firedBeatIds.add(ev.id);
+        this._triggerSfx(ev);
+      }
+    }
+
+    // 2. Ambiência contínua em loop com fadeIn e fadeOut determinísticos.
+    this._syncAmbience(timeInSeconds, ctx);
+
+    // 3. Voz principal (narração da cena).
     const targetClip = this.clips.find(
       (c) => timeInSeconds >= c.playStart && timeInSeconds < c.playEnd - 0.03
     );
     if (!targetClip) {
-      this.stopAll();
-      return;
-    }
-
-    if (this.activePlayback && this.activePlayback.clipId === targetClip.id) {
+      this._stopVoiceOnly();
+    } else if (this.activePlayback && this.activePlayback.clipId === targetClip.id) {
       const elapsed = ctx.currentTime - this.activePlayback.startedAtCtxTime;
       const expectedTimelineTime = this.activePlayback.startedAtTimelineTime + elapsed;
       const drift = Math.abs(expectedTimelineTime - timeInSeconds);
-      if (drift < 0.14) {
-        return;
+      if (drift >= 0.14) {
+        this._startClipAt(targetClip, timeInSeconds);
       }
+    } else {
+      this._startClipAt(targetClip, timeInSeconds);
     }
 
-    this._startClipAt(targetClip, timeInSeconds);
+    this.lastSyncTime = timeInSeconds;
+  }
+
+  _triggerSfx(ev) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+
+    const source = ctx.createBufferSource();
+    source.buffer = ev.buffer;
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = ev.gain;
+    source.connect(gainNode);
+    gainNode.connect(this.masterGain);
+
+    const handle = { source, gainNode };
+    this.activeSfxSources.add(handle);
+    source.onended = () => {
+      this.activeSfxSources.delete(handle);
+      try {
+        source.disconnect();
+        gainNode.disconnect();
+      } catch {
+        // Ignora desconexão duplicada
+      }
+    };
+    source.start(0);
+  }
+
+  _syncAmbience(timeInSeconds, ctx) {
+    const target = this.ambienceTracks.find(
+      (a) => timeInSeconds >= a.sceneStart && timeInSeconds < a.effectiveEnd
+    );
+
+    if (!target) {
+      this._stopAmbience();
+      return;
+    }
+
+    const localTime = Math.max(0, timeInSeconds - target.sceneStart);
+    let env = 1.0;
+    if (target.fadeIn > 0 && localTime < target.fadeIn) {
+      env *= clamp(localTime / target.fadeIn, 0, 1);
+    }
+    if (target.fadeOutAt != null && localTime >= target.fadeOutAt) {
+      const outProgress = clamp((localTime - target.fadeOutAt) / target.fadeOutDuration, 0, 1);
+      env *= 1 - outProgress;
+    }
+    const desiredGain = target.gain * env;
+
+    if (!this.activeAmbience || this.activeAmbience.trackId !== target.id) {
+      this._stopAmbience();
+      const source = ctx.createBufferSource();
+      source.buffer = target.buffer;
+      source.loop = true;
+      const gainNode = ctx.createGain();
+      gainNode.gain.setValueAtTime(desiredGain, ctx.currentTime);
+      source.connect(gainNode);
+      gainNode.connect(this.masterGain);
+      const offset = localTime % Math.max(0.1, target.buffer.duration);
+      source.start(0, offset);
+      this.activeAmbience = { trackId: target.id, source, gainNode };
+    } else {
+      this.activeAmbience.gainNode.gain.setTargetAtTime(desiredGain, ctx.currentTime, 0.03);
+    }
+  }
+
+  _stopVoiceOnly() {
+    if (this.activePlayback) {
+      try {
+        this.activePlayback.source.onended = null;
+        this.activePlayback.source.stop();
+        this.activePlayback.source.disconnect();
+      } catch {
+        // Ignora caso já tenha encerrado.
+      }
+      this.activePlayback = null;
+    }
+  }
+
+  _stopAmbience() {
+    if (this.activeAmbience) {
+      try {
+        this.activeAmbience.source.stop();
+        this.activeAmbience.source.disconnect();
+        this.activeAmbience.gainNode.disconnect();
+      } catch {
+        // Ignora
+      }
+      this.activeAmbience = null;
+    }
   }
 
   _startClipAt(clip, timelineTime) {
-    this.stopAll();
+    this._stopVoiceOnly();
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
 
@@ -261,16 +518,19 @@ export class AudioSync {
   }
 
   stopAll() {
-    if (this.activePlayback) {
+    this._stopVoiceOnly();
+    this._stopAmbience();
+    for (const handle of this.activeSfxSources) {
       try {
-        this.activePlayback.source.onended = null;
-        this.activePlayback.source.stop();
-        this.activePlayback.source.disconnect();
+        handle.source.onended = null;
+        handle.source.stop();
+        handle.source.disconnect();
+        handle.gainNode.disconnect();
       } catch {
-        // Ignora caso o AudioBufferSourceNode já tenha encerrado.
+        // Ignora
       }
-      this.activePlayback = null;
     }
+    this.activeSfxSources.clear();
   }
 
   isMuted() {
